@@ -204,9 +204,12 @@ function createSleepTimer(ctx) {
     }
   }
 
+  /** 插件就绪时宿主会补发一次当前曲目快照，不算“播完”；只有看到 playing 后的 trackChange 才触发 trackEnd 暂停 */
+  let seenPlaying = false;
+
   /** 由外部转发进来的播放事件 */
   function onTrackChange(payload) {
-    if (state.mode === "trackEnd") {
+    if (state.mode === "trackEnd" && seenPlaying) {
       // 新曲目已经开始：立即暂停（手动切歌同样会触发，与旧版行为一致）
       splayer.log.info("[toolkit] sleep: track ended, pausing");
       finish();
@@ -215,7 +218,8 @@ function createSleepTimer(ctx) {
 
   /** 队列自然播完（不再切到下一首）时 state 变为 stopped，也要暂停收尾 */
   async function onPlayStateChange(payload) {
-    if (state.mode !== "trackEnd" || !payload || payload.state === "playing") return;
+    if (payload && payload.state === "playing") seenPlaying = true;
+    if (state.mode !== "trackEnd" || !seenPlaying || !payload || payload.state === "playing") return;
     try {
       const status = await splayer.player.getStatus();
       if (status.isFinished || status.state === "stopped") await finish();

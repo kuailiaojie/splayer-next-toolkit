@@ -97,13 +97,11 @@ test("睡眠定时：当前曲目播完后暂停（trackChange 触发）", async
   const res = await t.clickMenu(MENU.startSleep);
   assert.match(res.toast, /播完后暂停/);
   assert.equal(t.calls.pause.length, 0);
-  await t.emitPlayer("trackChange", { track: makeTrack({ id: "next" }) });
-  await new Promise((r) => setTimeout(r, 0));
+  await t.playTrack(makeTrack({ id: "next" }));
   assert.equal(t.calls.pause.length, 1);
   assert.equal(t.calls.notify.length, 1);
   // 再次切歌不再暂停
-  await t.emitPlayer("trackChange", { track: makeTrack({ id: "next2" }) });
-  await new Promise((r) => setTimeout(r, 0));
+  await t.playTrack(makeTrack({ id: "next2" }));
   assert.equal(t.calls.pause.length, 1);
 });
 
@@ -112,10 +110,26 @@ test("睡眠定时：队列自然播完（isFinished）也会收尾", async () =
   host._test.changeSetting(SETTING.sleepEnabled, true);
   host._test.changeSetting(SETTING.sleepMode, "trackEnd");
   await t.clickMenu(MENU.startSleep);
+  await t.playTrack(makeTrack());
   t.setStatus({ state: "stopped", isFinished: true });
   await t.emitPlayer("playStateChange", { state: "stopped", position: 240000 });
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(t.calls.pause.length, 1);
+});
+
+test("睡眠定时：重启恢复 trackEnd 时，就绪快照不会立即暂停，真正的切歌才暂停", async () => {
+  const host = createFakeHost();
+  await host.storage.set(STORAGE.sleepState, { mode: "trackEnd", endAt: 0, fadeSeconds: 5 });
+  const tk = createToolkit({ splayer: host, clock: host._test });
+  tk.start();
+  host._test.changeSetting(SETTING.sleepEnabled, true);
+  await tk.sleep.restore();
+  assert.match(tk.sleep.describe(), /播完后暂停/);
+  host._test.prime(); // 就绪快照：不应暂停
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(host._test.calls.pause.length, 0, "就绪快照不应触发暂停");
+  await host._test.playTrack(makeTrack({ id: "next" }));
+  assert.equal(host._test.calls.pause.length, 1);
 });
 
 test("睡眠定时：重启后恢复未到期的倒计时", async () => {

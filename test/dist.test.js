@@ -62,6 +62,12 @@ test("dist：在 vm 沙箱中加载后完成注册，菜单与事件可用", asy
   const res = await host._test.clickMenu("copyTitleArtists", makeTrack());
   assert.equal(res.copyText, "晴天 - 周杰伦");
   assert.ok(host._test.log.info.some((args) => String(args[0]).includes("ready")));
+
+  // 模拟宿主就绪快照：不应记录播放历史，也不应触发任何控制
+  host._test.prime();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(await host.storage.get("playHistory"), null);
+  assert.equal(host._test.calls.pause.length, 0);
 });
 
 test("dist：设置开关变化触发重新注册（菜单 / 源）", async () => {

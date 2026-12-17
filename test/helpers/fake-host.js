@@ -100,6 +100,19 @@ function createFakeHost(options) {
       emitPlayer(kind, payload) {
         (playerHandlers.get(kind) || []).slice().forEach(function (h) { h(payload); });
       },
+      /** 模拟宿主 primePlugin：插件就绪时定向补发当前快照（顺序与宿主 playbackBridge 一致） */
+      prime(track, state) {
+        const snapTrack = track === undefined ? makeTrack({ id: "current", title: "当前曲目" }) : track;
+        host._test.emitPlayer("trackChange", { track: snapTrack });
+        host._test.emitPlayer("lyricChange", { lines: [] });
+        host._test.emitPlayer("playStateChange", { state: state || "paused", position: 0 });
+      },
+      /** 模拟真实播放：playing 状态 + 曲目切换 */
+      async playTrack(track) {
+        host._test.emitPlayer("playStateChange", { state: "playing", position: 0 });
+        host._test.emitPlayer("trackChange", { track: track || makeTrack() });
+        await new Promise((r) => setTimeout(r, 0));
+      },
       async clickMenu(menuId, track) {
         const h = actionHandlers.get("menuClick");
         if (!h) throw new Error("menuClick not registered");

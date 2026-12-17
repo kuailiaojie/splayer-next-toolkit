@@ -121,6 +121,7 @@ function createToolkit(ctx) {
     splayer.player.on("playStateChange", function (data) {
       sleep.onPlayStateChange(data);
       limiter.onPlayStateChange(data);
+      history.onPlayStateChange(data);
     });
 
     splayer.on("menuClick", onMenuClick);

@@ -83,8 +83,15 @@ function createHistory(ctx) {
     }
   }
 
+  /** 插件就绪时宿主会补发一次当前曲目快照（并非真正播放），只有在看到 playing 状态后才把 trackChange 视为真实播放 */
+  let seenPlaying = false;
+
+  function onPlayStateChange(payload) {
+    if (payload && payload.state === "playing") seenPlaying = true;
+  }
+
   function onTrackChange(payload) {
-    if (!enabled()) return;
+    if (!enabled() || !seenPlaying) return;
     if (payload && payload.track) record(payload.track);
   }
 
@@ -122,7 +129,7 @@ function createHistory(ctx) {
     return null;
   }
 
-  return { record, clear, load, formatRecent, onTrackChange, onSettingChange, menus, onMenuClick, toEntry, _state: state };
+  return { record, clear, load, formatRecent, onTrackChange, onPlayStateChange, onSettingChange, menus, onMenuClick, toEntry, _state: state };
 }
 
 module.exports = { createHistory };
