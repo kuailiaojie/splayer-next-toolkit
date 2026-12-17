@@ -1,11 +1,14 @@
 /**
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
- * @version 1.0.0
- * @description 综合增强：睡眠定时、播放历史、歌曲菜单（复制/打开平台页）、歌词与封面补全、音量上限/夜间模式
+ * @version 1.1.0
+ * @description 让 SPlayer Next 更接近旧版体验：菜单一键定时关闭、播放记录、歌曲链接与热门评论复制、歌词/封面补全、音量渐入与上限
  * @author kxin
+ * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
+ * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
+ * @changelog v1.1.0：菜单精简为 7 条：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、最近播放展开；新增切歌音量渐入；设置项压缩到 12 项
  * @apiLevel 5
- * @grant network control ui
+ * @grant network control ui api
  */
 
 "use strict";
@@ -41,47 +44,50 @@
     "use strict";
 
     /**
-     * 插件常量：ID、存储键、设置键。
+     * 插件常量：ID、版本、存储键、设置键、菜单 ID。
      * 所有功能模块共用，避免各自硬编码字符串。
      */
     const PLUGIN_ID = "kxin.splayer-next-toolkit";
-    const PLUGIN_VERSION = "1.0.0";
+    const PLUGIN_VERSION = "1.1.0";
 
     /** 宿主 API 级别：取所有功能所用方法与字段的最低要求。
-     *  getStatus / notify 需 4；musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5。 */
+     *  getStatus / notify / api.call 需 4；musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5。 */
     const API_LEVEL = 5;
 
-    /** 设置键 */
+    /** 设置键（设置页保持 12 项以内；预设列表 / 渐入时长等默认值合理的不暴露） */
     const SETTING = Object.freeze({
-      sleepEnabled: "sleepEnabled",
-      sleepMode: "sleepMode",
+      sleepMenuEnabled: "sleepMenuEnabled",
       sleepMinutes: "sleepMinutes",
       sleepFadeSeconds: "sleepFadeSeconds",
-
-      menuEnabled: "menuEnabled",
 
       historyEnabled: "historyEnabled",
       historyLimit: "historyLimit",
 
       lyricEnabled: "lyricEnabled",
-
       coverEnabled: "coverEnabled",
+
+      fadeInEnabled: "fadeInEnabled",
 
       volumeEnabled: "volumeEnabled",
       volumeMax: "volumeMax",
       volumeNightEnabled: "volumeNightEnabled",
-      volumeNightMax: "volumeNightMax",
-      volumeNightStart: "volumeNightStart",
-      volumeNightEnd: "volumeNightEnd",
+      volumeNightRange: "volumeNightRange",
     });
 
     /** 存储键 */
     const STORAGE = Object.freeze({
       history: "playHistory",
       sleepState: "sleepState",
+      sleepLastMinutes: "sleepLastMinutes",
     });
 
-    /** 内置平台 → 菜单中打开的歌曲页面 URL 模板 */
+    /** 内置平台展示名与歌曲页面 URL 模板 */
+    const PLATFORM_NAME = Object.freeze({
+      netease: "网易云音乐",
+      qqmusic: "QQ 音乐",
+      kugou: "酷狗音乐",
+    });
+
     const PLATFORM_URL = Object.freeze({
       netease: "https://music.163.com/song?id={id}",
       qqmusic: "https://y.qq.com/n/ryqq/songDetail/{id}",
@@ -90,14 +96,24 @@
 
     /** 菜单 ID */
     const MENU = Object.freeze({
-      copyTitle: "copyTitle",
-      copyArtists: "copyArtists",
       copyTitleArtists: "copyTitleArtists",
+      copyLink: "copyLink",
       openPlatform: "openPlatform",
+      commentCopyHot: "commentCopyHot",
+
+      /** 定时关闭 */
+      sleepStart: "sleepStart",
+      sleepPresetPrefix: "sleepPreset",
+      sleepMore: "sleepMore",
+      sleepCollapse: "sleepCollapse",
+      sleepTrackEnd: "sleepTrackEnd",
+      sleepCancel: "sleepCancel",
+
+      /** 最近播放 */
+      historyMore: "historyMore",
       copyHistory: "copyHistory",
       clearHistory: "clearHistory",
-      startSleep: "startSleep",
-      cancelSleep: "cancelSleep",
+      historyCollapse: "historyCollapse",
     });
 
     module.exports = {
@@ -106,6 +122,7 @@
       API_LEVEL,
       SETTING,
       STORAGE,
+      PLATFORM_NAME,
       PLATFORM_URL,
       MENU,
     };
@@ -295,40 +312,69 @@
     "use strict";
 
     /**
-     * 睡眠定时器
-     * - countdown：N 分钟后暂停；最后 fadeSeconds 秒音量线性渐出到 0，暂停后恢复原音量。
-     * - trackEnd：当前曲目播完后暂停（依赖 trackChange 事件，并在切换瞬间暂停）。
+     * 定时关闭（旧版用词；菜单与通知里统一叫「定时关闭」，不出现「睡眠」或英文）
+     *
+     * 菜单按「日常一步可达，不常用项不占位」设计成收起 / 展开 / 进行中三种状态：
+     *   收起（默认）：「⏱ N 分钟后关闭」「播完当前歌曲后关闭」「更多时长 ▸」
+     *       —— 第 1 条一键启动，N 取上次用过的时长（首次为设置里的「默认关闭时长」，默认 30） *   展开（点过「更多时长 ▸」）：固定预设 15/30/45/60/90/120 逐条直接启动（排除第 1 条正在用的时长）+「◂ 收起」
+     *       —— 宿主 menuClick 只能返回 toast / openUrl / copyText，没有选项列表或子菜单，
+     *          所以用「切换菜单状态并重新注册」代替弹窗；展开状态只存模块变量，重启后回到收起
+     *   进行中：只留「⏱ 取消定时关闭（还剩 N 分钟）」1 条，其它定时项全部隐藏；取消后回到收起
+     *
+     * 倒计时最后 N 秒音量线性渐出，暂停后恢复原音量；到点前 60 秒用宿主 notify 提醒一次。
+     * 每次菜单文案变化都会重新 register({ menus })，宿主会补发当前播放快照；
+     * 入口层用 pendingSnapshots 把快照标记出来，避免误触发播完暂停 / 历史 / 渐入。
      *
      * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)、
-     * player.pause(2, control)、notify(4, ui)、player.on(2)。
+     * player.pause(2, control)、notify(4, ui)、storage(1)、player.on(2)、register.menus(2, ui)。
      */
     const { SETTING, STORAGE, MENU } = __load("../core/constants");
-    const { msToMinutes, trackKey } = __load("../core/track");
+    const { trackKey } = __load("../core/track");
 
     /** 渐出阶段每步间隔（毫秒） */
     const FADE_STEP_MS = 1000;
+    /** 到点前多少毫秒发提醒 */
+    const REMIND_BEFORE_MS = 60000;
+    /** 预设列表固定，不暴露为设置（默认值合理，减少设置页噪音） */
+    const PRESETS = [15, 30, 45, 60, 90, 120];
+    const DEFAULT_MINUTES = 30;
 
     function createSleepTimer(ctx) {
       const splayer = ctx.splayer;
       const clock = ctx.clock;
       const state = {
         mode: null, // "countdown" | "trackEnd"
-        endAt: 0, // countdown 模式的绝对结束时间戳
+        endAt: 0,
         fadeSeconds: 0,
+        reminded: false,
         fadeTimer: null,
         fadeSavedVolume: null,
         fading: false,
         restoredVolume: null,
+        lastMenuMinute: null,
+        expanded: false, // 「更多时长 ▸」展开状态，只存内存
+        rememberedMinutes: null, // 上次用过并记住的时长；null 表示还没选过
       };
 
       function enabled() {
-        return splayer.getSetting(SETTING.sleepEnabled) === true;
+        return splayer.getSetting(SETTING.sleepMenuEnabled) !== false;
       }
 
+      /** 展开状态下的预设列表（固定） */
+      function readPresets() {
+        return PRESETS.slice();
+      }
+
+      function clampMinutes(raw) {
+        const n = Math.round(Number(raw));
+        if (!Number.isFinite(n) || n <= 0) return DEFAULT_MINUTES;
+        return Math.min(720, n);
+      }
+
+      /** 第 1 条菜单使用的时长：上次点过「更多时长」里选的值优先，否则用设置里的「默认关闭时长」 */
       function readMinutes() {
-        const raw = Number(splayer.getSetting(SETTING.sleepMinutes));
-        if (!Number.isFinite(raw) || raw <= 0) return 30;
-        return Math.min(720, Math.round(raw));
+        if (state.rememberedMinutes !== null) return state.rememberedMinutes;
+        return clampMinutes(splayer.getSetting(SETTING.sleepMinutes));
       }
 
       function readFadeSeconds() {
@@ -355,12 +401,66 @@
         state.endAt = 0;
         state.fading = false;
         state.fadeSavedVolume = null;
+        state.reminded = false;
+        state.lastMenuMinute = null;
       }
 
-      /** 倒计时剩余毫秒；未运行返回 null */
       function remainingMs() {
         if (state.mode !== "countdown" || !state.endAt) return null;
         return Math.max(0, state.endAt - clock.now());
+      }
+
+      function remainingMinutes() {
+        const remaining = remainingMs();
+        if (remaining === null) return null;
+        return Math.max(1, Math.ceil(remaining / 60000));
+      }
+
+      /** 通知入口层重新注册菜单（会触发一次宿主播放快照，入口层已做快照门控）。
+       *  定时菜单总开关关闭时，入口层已同步刷新过菜单，这里不再重复注册 */
+      function notifyMenus() {
+        if (!enabled()) return;
+        if (typeof ctx.refreshMenus !== "function") return;
+        try {
+          ctx.refreshMenus();
+        } catch (error) {
+          splayer.log.warn("[toolkit] sleep: refresh menus failed", error);
+        }
+      }
+
+      async function notify(message) {
+        try {
+          await splayer.notify(message);
+        } catch (error) {
+          splayer.log.warn("[toolkit] sleep: notify failed", error);
+        }
+      }
+
+      /** 收起 3 条 / 展开 ≤ 6 条 / 进行中 1 条；不用 ✓ 标记，直接显示用户关心的剩余时间 */
+      function menus() {
+        if (!enabled()) return [];
+        if (state.mode === "countdown") {
+          return [{ id: MENU.sleepCancel, label: "⏱ 取消定时关闭（还剩 " + remainingMinutes() + " 分钟）" }];
+        }
+        if (state.mode === "trackEnd") {
+          return [{ id: MENU.sleepCancel, label: "取消定时关闭（播完当前歌曲后）" }];
+        }
+        if (state.expanded) {
+          const current = readMinutes();
+          const list = readPresets()
+            .filter(function (minutes) { return minutes !== current; })
+            .map(function (minutes) {
+              return { id: MENU.sleepPresetPrefix + minutes, label: minutes + " 分钟后关闭" };
+            });
+          list.push({ id: MENU.sleepCollapse, label: "◂ 收起" });
+          return list;
+        }
+        const list = [
+          { id: MENU.sleepStart, label: "⏱ " + readMinutes() + " 分钟后关闭" },
+          { id: MENU.sleepTrackEnd, label: "播完当前歌曲后关闭" },
+          { id: MENU.sleepMore, label: "更多时长 ▸" },
+        ];
+        return list;
       }
 
       async function currentVolume() {
@@ -373,7 +473,32 @@
         }
       }
 
-      /** 真正执行暂停并恢复音量 */
+      async function persist() {
+        try {
+          if (!state.mode) {
+            await splayer.storage.remove(STORAGE.sleepState);
+          } else {
+            await splayer.storage.set(STORAGE.sleepState, {
+              mode: state.mode,
+              endAt: state.endAt,
+              fadeSeconds: state.fadeSeconds,
+            });
+          }
+        } catch (error) {
+          splayer.log.warn("[toolkit] sleep: persist failed", error);
+        }
+      }
+
+      /** 记住本次使用的时长：下次第 1 条菜单直接用它（宿主没有写设置的方法，所以存插件私有存储） */
+      async function rememberMinutes(minutes) {
+        state.rememberedMinutes = clampMinutes(minutes);
+        try {
+          await splayer.storage.set(STORAGE.sleepLastMinutes, state.rememberedMinutes);
+        } catch (error) {
+          splayer.log.warn("[toolkit] sleep: remember minutes failed", error);
+        }
+      }
+
       async function finish() {
         if (!state.mode && !state.fading) return;
         clearFadeTimer();
@@ -386,15 +511,12 @@
           state.restoredVolume = restore;
         }
         resetState();
+        state.expanded = false;
         await persist();
-        try {
-          await splayer.notify("睡眠定时已到，播放已暂停");
-        } catch (error) {
-          splayer.log.warn("[toolkit] sleep: notify failed", error);
-        }
+        notifyMenus();
+        await notify("定时关闭已到，播放已暂停");
       }
 
-      /** 渐出：把音量从 savedVolume 线性降到 0，再暂停 */
       async function startFade() {
         if (state.fading) return;
         const saved = await currentVolume();
@@ -423,30 +545,50 @@
           await finish();
           return;
         }
-        if (!state.fading && remaining <= state.fadeSeconds * 1000 && state.fadeSeconds > 0) {
+        const minute = Math.max(1, Math.ceil(remaining / 60000));
+        if (minute !== state.lastMenuMinute) {
+          state.lastMenuMinute = minute;
+          notifyMenus();
+        }
+        if (!state.reminded && remaining <= REMIND_BEFORE_MS) {
+          state.reminded = true;
+          await notify("定时关闭将在 1 分钟后暂停播放");
+        }
+        if (!state.fading && state.fadeSeconds > 0 && remaining <= state.fadeSeconds * 1000) {
           await startFade();
           return;
         }
         state.fadeTimer = clock.setTimeout(onCountdownTick, Math.min(remaining, 1000));
       }
 
-      /** 启动倒计时（分钟） */
+      /** 启动倒计时并记住这个时长；启动后菜单自动收起 */
       async function startCountdown(minutes) {
         clearFadeTimer();
         state.mode = "countdown";
-        state.fadeSeconds = readFadeSeconds();
         state.endAt = clock.now() + minutes * 60000;
-        await persist();
+        state.fadeSeconds = readFadeSeconds();
+        state.fading = false;
+        state.fadeSavedVolume = null;
+        state.reminded = false;
+        state.lastMenuMinute = Math.max(1, Math.ceil(minutes));
+        state.expanded = false;
+        await Promise.all([persist(), rememberMinutes(minutes)]);
+        notifyMenus();
         splayer.log.info("[toolkit] sleep: countdown started", minutes, "min");
         await onCountdownTick();
       }
 
-      /** 设置为当前曲目播完后暂停 */
       async function startTrackEnd() {
         clearFadeTimer();
         state.mode = "trackEnd";
         state.endAt = 0;
+        state.fading = false;
+        state.fadeSavedVolume = null;
+        state.reminded = false;
+        state.lastMenuMinute = null;
+        state.expanded = false;
         await persist();
+        notifyMenus();
         splayer.log.info("[toolkit] sleep: will pause after current track");
       }
 
@@ -456,29 +598,28 @@
           splayer.player.setVolume(state.fadeSavedVolume);
         }
         resetState();
+        state.expanded = false;
         await persist();
+        notifyMenus();
         return wasActive;
       }
 
-      async function persist() {
-        try {
-          if (!state.mode) {
-            await splayer.storage.remove(STORAGE.sleepState);
-          } else {
-            await splayer.storage.set(STORAGE.sleepState, {
-              mode: state.mode,
-              endAt: state.endAt,
-              fadeSeconds: state.fadeSeconds,
-            });
-          }
-        } catch (error) {
-          splayer.log.warn("[toolkit] sleep: persist failed", error);
-        }
-      }
-
-      /** 插件启动时恢复未到期的倒计时（宿主重启后仍有效） */
+      /** 插件启动：读回上次用过的时长，恢复未到期的定时（宿主重启后仍有效） */
       async function restore() {
-        if (!enabled()) return;
+        try {
+          const remembered = Number(await splayer.storage.get(STORAGE.sleepLastMinutes));
+          if (Number.isFinite(remembered) && remembered > 0) state.rememberedMinutes = clampMinutes(remembered);
+        } catch (error) {
+          splayer.log.debug("[toolkit] sleep: restore last minutes skipped", error);
+        }
+        if (!enabled()) {
+          try {
+            await splayer.storage.remove(STORAGE.sleepState);
+          } catch (error) {
+            splayer.log.warn("[toolkit] sleep: clear disabled state failed", error);
+          }
+          return;
+        }
         let saved = null;
         try {
           saved = await splayer.storage.get(STORAGE.sleepState);
@@ -490,24 +631,24 @@
           state.mode = "countdown";
           state.endAt = saved.endAt;
           state.fadeSeconds = Number.isFinite(saved.fadeSeconds) ? saved.fadeSeconds : 0;
+          state.reminded = false;
+          state.lastMenuMinute = remainingMinutes();
+          notifyMenus();
           await onCountdownTick();
         } else if (saved.mode === "trackEnd") {
           state.mode = "trackEnd";
+          state.fadeSeconds = Number.isFinite(saved.fadeSeconds) ? saved.fadeSeconds : 0;
+          state.lastMenuMinute = null;
+          notifyMenus();
         } else {
           await cancel();
         }
       }
 
-      /** 只有看到 playing 后的真实 trackChange 才触发 trackEnd 暂停（避免插件就绪时补发的快照误触发） */
+      /** 只有看到 playing 后的真实 trackChange 才触发 trackEnd 暂停（避免就绪/重注册快照误触发） */
       let seenPlaying = false;
-      /** 上一次见到的曲目标识：用于识破宿主在就绪 / 重新注册 menus 后重发的“当前曲目快照” */
       let currentTrackKey = "";
 
-      /**
-       * 由外部转发进来的播放事件
-       * @param payload - 事件数据
-       * @param isSnapshot - 是否宿主补发的当前播放快照（不是真实切歌）
-       */
       function onTrackChange(payload, isSnapshot) {
         const track = payload && payload.track;
         if (track) {
@@ -518,17 +659,12 @@
         }
         if (isSnapshot) return;
         if (state.mode === "trackEnd" && seenPlaying) {
-          // 新曲目已经开始：立即暂停（手动切歌同样会触发，与旧版行为一致）
           splayer.log.info("[toolkit] sleep: track ended, pausing");
           finish();
         }
       }
 
-      /**
-       * 队列自然播完（不再切到下一首）时 state 变为 stopped，也要暂停收尾
-       * @param payload - 事件数据
-       * @param isSnapshot - 是否宿主补发的当前播放快照
-       */
+      /** 队列自然播完（不再切歌）时 state 变为 stopped，也要收尾 */
       async function onPlayStateChange(payload, isSnapshot) {
         if (payload && payload.state === "playing") seenPlaying = true;
         if (isSnapshot) return;
@@ -542,39 +678,60 @@
       }
 
       function describe() {
-        if (state.mode === "countdown") {
-          const remaining = remainingMs() || 0;
-          return "睡眠定时：剩余 " + msToMinutes(remaining) + " 分钟";
+        if (state.mode === "countdown") return "定时关闭：剩余 " + remainingMinutes() + " 分钟";
+        if (state.mode === "trackEnd") return "定时关闭：播完当前歌曲后暂停";
+        return "定时关闭：未启用";
+      }
+
+      /** 设置变化：关闭开关取消定时；预设 / 默认时长变化刷新菜单文案。
+       *  开关本身的菜单显隐由入口层同步刷新，这里只做状态收尾 */
+      function onSettingChange(key, value) {
+        if (key === SETTING.sleepMenuEnabled) {
+          if (value === false) cancel();
+          return;
         }
-        if (state.mode === "trackEnd") return "睡眠定时：当前曲目播完后暂停";
-        return "睡眠定时：未启用";
+        if (key === SETTING.sleepMinutes) notifyMenus();
       }
 
-      /** 设置开关被关闭时取消定时 */
-      function onSettingChange(value) {
-        if (value === false) cancel();
+      function isFading() {
+        return state.fading;
       }
 
-      function menus() {
-        return [
-          { id: MENU.startSleep, label: "启动睡眠定时" },
-          { id: MENU.cancelSleep, label: "取消睡眠定时" },
-        ];
+      /** 展开 / 收起只切换菜单状态，不启动定时 */
+      function setExpanded(value) {
+        state.expanded = !!value;
+        notifyMenus();
       }
 
       async function onMenuClick(menuId) {
-        if (menuId === MENU.startSleep) {
-          if (!enabled()) return { toast: "请先在插件设置中打开“睡眠定时”开关" };
-          if (splayer.getSetting(SETTING.sleepMode) === "trackEnd") {
-            await startTrackEnd();
-          } else {
-            await startCountdown(readMinutes());
-          }
-          return { toast: describe() };
+        if (!enabled()) return { toast: "定时关闭已在设置中关闭" };
+        if (menuId === MENU.sleepCancel) {
+          const wasActive = await cancel();
+          return { toast: wasActive ? "已取消定时关闭" : "当前没有进行中的定时关闭" };
         }
-        if (menuId !== MENU.cancelSleep) return null;
-        const wasActive = await cancel();
-        return { toast: wasActive ? "已取消睡眠定时" : "当前没有进行中的睡眠定时" };
+        if (menuId === MENU.sleepMore) {
+          setExpanded(true);
+          return { toast: "请选择时长" };
+        }
+        if (menuId === MENU.sleepCollapse) {
+          setExpanded(false);
+          return { toast: "已收起" };
+        }
+        if (menuId === MENU.sleepTrackEnd) {
+          await startTrackEnd();
+          return { toast: "播完这首歌后关闭" };
+        }
+        if (menuId === MENU.sleepStart) {
+          const minutes = readMinutes();
+          await startCountdown(minutes);
+          return { toast: "将在 " + minutes + " 分钟后关闭" };
+        }
+        if (typeof menuId === "string" && menuId.indexOf(MENU.sleepPresetPrefix) === 0) {
+          const minutes = clampMinutes(menuId.slice(MENU.sleepPresetPrefix.length));
+          await startCountdown(minutes);
+          return { toast: "将在 " + minutes + " 分钟后关闭" };
+        }
+        return null;
       }
 
       return {
@@ -588,11 +745,15 @@
         menus,
         onMenuClick,
         describe,
+        isFading,
+        readPresets,
+        readMinutes,
+        setExpanded,
         _state: state,
       };
     }
 
-    module.exports = { createSleepTimer };
+    module.exports = { createSleepTimer, PRESETS, REMIND_BEFORE_MS };
 
   });
   // ---- features/volume-limiter.js ----
@@ -600,15 +761,18 @@
     "use strict";
 
     /**
-     * 音量上限 / 夜间模式
+     * 音量上限 / 夜间降低上限
      * - 全局上限 volumeMax：任何时候音量都不会超过它。
-     * - 夜间模式：在 volumeNightStart~volumeNightEnd（HH:MM，支持跨零点）内，上限降为 volumeNightMax。
+     * - 夜间：在 volumeNightRange（"HH:MM-HH:MM"，支持跨零点）内，上限降为「音量上限」的一半。
      *
      * 宿主没有“音量变化”事件，也没有阻止用户调高音量的钩子，所以只能在
      * 切歌 / 恢复播放时读取 getStatus().volume 并把超限的音量压回上限。
      * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)。
      */
     const { SETTING } = __load("../core/constants");
+
+    const DEFAULT_RANGE = "23:00-07:00";
+    const NIGHT_RATIO = 0.5;
 
     function createVolumeLimiter(ctx) {
       const splayer = ctx.splayer;
@@ -635,6 +799,16 @@
         return h * 60 + m;
       }
 
+      /** 解析 "HH:MM-HH:MM"（允许两端有空格），非法返回 null */
+      function parseRange(value) {
+        const match = /^\s*(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s*$/.exec(String(value || ""));
+        if (!match) return null;
+        const start = parseHm(match[1]);
+        const end = parseHm(match[2]);
+        if (start === null || end === null) return null;
+        return { start: start, end: end };
+      }
+
       /** 当前时刻（分钟）是否落在 [start, end) 内，支持跨零点 */
       function inWindow(nowMinutes, start, end) {
         if (start === end) return true;
@@ -645,18 +819,25 @@
       /** 当前生效的上限音量（0~1）及原因 */
       function currentCap(now) {
         const date = now ? new Date(now) : new Date();
-        const nightOn = splayer.getSetting(SETTING.volumeNightEnabled) === true;
-        if (nightOn) {
-          const start = parseHm(splayer.getSetting(SETTING.volumeNightStart));
-          const end = parseHm(splayer.getSetting(SETTING.volumeNightEnd));
-          if (start !== null && end !== null) {
+        const dayCap = readPercent(SETTING.volumeMax, 80);
+        if (splayer.getSetting(SETTING.volumeNightEnabled) === true) {
+          const range = parseRange(splayer.getSetting(SETTING.volumeNightRange));
+          if (range) {
             const minutes = date.getHours() * 60 + date.getMinutes();
-            if (inWindow(minutes, start, end)) {
-              return { cap: readPercent(SETTING.volumeNightMax, 30), reason: "night" };
+            if (inWindow(minutes, range.start, range.end)) {
+              return { cap: dayCap * NIGHT_RATIO, reason: "night" };
             }
           }
         }
-        return { cap: readPercent(SETTING.volumeMax, 80), reason: "day" };
+        return { cap: dayCap, reason: "day" };
+      }
+
+      /** 按当前上限约束任意音量（未启用上限时仅做 0~1 夹取）；供音量渐入等模块复用，避免互相打架 */
+      function capVolume(value) {
+        const v = Number(value);
+        const volume = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+        if (!enabled()) return volume;
+        return Math.min(volume, currentCap().cap);
       }
 
       /** 读取当前音量并在超限时压回上限；返回是否做了调整 */
@@ -699,10 +880,155 @@
         return "音量上限：" + Math.round(cap * 100) + "%（" + (reason === "night" ? "夜间" : "全天") + "）";
       }
 
-      return { enforce, onTrackChange, onPlayStateChange, onSettingChange, describe, currentCap, inWindow, parseHm, _state: state };
+      return { enforce, capVolume, onTrackChange, onPlayStateChange, onSettingChange, describe, currentCap, inWindow, parseHm, parseRange, DEFAULT_RANGE, NIGHT_RATIO, _state: state };
     }
 
     module.exports = { createVolumeLimiter };
+
+  });
+  // ---- features/volume-fade.js ----
+  __define("features/volume-fade.js", function (module, exports, __load) {
+    "use strict";
+
+    /**
+     * 音量渐入：切歌或从暂停恢复播放时，把音量从 0 平滑升到当前目标音量。
+     * 与音量上限、定时关闭渐出协调：
+     *  - 目标音量经 limiter.capVolume 约束（先 enforce 一次，避免超过上限）。
+     *  - 定时关闭正在渐出时跳过渐入，避免两边同时写音量。
+     *  - 宿主没有“暂停前”钩子，用户点暂停时声音已经停止，无法在暂停前淡出；
+     *    本模块在暂停事件时取消渐入并恢复目标音量（真正的淡出暂停仍由定时关闭做）。
+     *
+     * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)、player.on(2)。
+     */
+    const { SETTING } = __load("../core/constants");
+
+    const STEP_MS = 50;
+    /** 渐入总时长固定 600 毫秒：默认值合理，不暴露为设置项 */
+    const FADE_MS = 600;
+
+    function createVolumeFade(ctx) {
+      const splayer = ctx.splayer;
+      const clock = ctx.clock;
+      let timer = null;
+      let token = 0;
+      let pending = false;
+      let active = false;
+      let target = 0;
+      let lastStartAt = -Infinity;
+
+      function enabled() {
+        return splayer.getSetting(SETTING.fadeInEnabled) === true;
+      }
+
+      function readMs() {
+        return FADE_MS;
+      }
+
+      function clamp(v) {
+        if (!Number.isFinite(v)) return 0;
+        return Math.max(0, Math.min(1, v));
+      }
+
+      function clearTimer() {
+        if (timer !== null) {
+          clock.clearTimeout(timer);
+          timer = null;
+        }
+      }
+
+      /** 取消进行中的渐入；restore=true 时恢复目标音量 */
+      function cancel(restore) {
+        const wasRunning = active || pending;
+        token += 1;
+        clearTimer();
+        active = false;
+        pending = false;
+        if (restore && wasRunning) {
+          splayer.player.setVolume(clamp(target));
+        }
+      }
+
+      async function start() {
+        if (!enabled()) return;
+        if (ctx.sleep && ctx.sleep.isFading()) return;
+        if (pending) return;
+        if (active) {
+          if (clock.now() - lastStartAt < 100) return;
+          cancel(false);
+        }
+        pending = true;
+        lastStartAt = clock.now();
+        const my = ++token;
+        try {
+          if (ctx.limiter) {
+            try {
+              await ctx.limiter.enforce();
+            } catch (error) {
+              splayer.log.warn("[toolkit] fade: enforce failed", error);
+            }
+          }
+          const status = await splayer.player.getStatus();
+          if (my !== token) return;
+          pending = false;
+          const volume = Number(status.volume);
+          if (!Number.isFinite(volume) || volume <= 0) return;
+          target = ctx.limiter ? ctx.limiter.capVolume(volume) : clamp(volume);
+          if (target <= 0) return;
+          const steps = Math.max(1, Math.round(readMs() / STEP_MS));
+          active = true;
+          splayer.player.setVolume(0);
+          let step = 1;
+          const tick = () => {
+            if (my !== token) return;
+            const next = target * Math.min(1, step / steps);
+            splayer.player.setVolume(next);
+            if (step >= steps) {
+              active = false;
+              timer = null;
+              return;
+            }
+            step += 1;
+            timer = clock.setTimeout(tick, STEP_MS);
+          };
+          timer = clock.setTimeout(tick, STEP_MS);
+        } catch (error) {
+          if (my === token) pending = false;
+          splayer.log.warn("[toolkit] fade: start failed", error);
+        }
+      }
+
+      function onTrackChange(payload, isSnapshot) {
+        if (!payload || !payload.track || isSnapshot) return;
+        start();
+      }
+
+      function onPlayStateChange(payload, isSnapshot) {
+        if (!payload || isSnapshot) return;
+        if (payload.state === "playing") {
+          start();
+        } else if (payload.state === "paused" || payload.state === "stopped" || payload.state === "idle") {
+          cancel(true);
+        }
+      }
+
+      function onSettingChange(value) {
+        if (value === false) cancel(true);
+      }
+
+      function describe() {
+        return describeAt(clock.now());
+      }
+
+      function describeAt(now) {
+        if (!enabled()) return "音量渐入：未启用";
+        const ms = readMs();
+        return "音量渐入：" + ms + " 毫秒（切歌 / 恢复播放时）";
+      }
+
+      return { start, cancel, onTrackChange, onPlayStateChange, onSettingChange, describe, _state: { get active() { return active; }, get target() { return target; }, get timer() { return timer; } } };
+    }
+
+    module.exports = { createVolumeFade, STEP_MS, FADE_MS };
 
   });
   // ---- features/history.js ----
@@ -710,7 +1036,8 @@
     "use strict";
 
     /**
-     * 播放历史：用 storage 记录最近播放过的曲目，菜单可复制最近 N 条、清空。
+     * 播放记录：用 storage 记录最近播放过的曲目；菜单收起时只占 1 条「最近播放 ▸」，
+     * 点开后才显示「复制最近 50 首」「清空记录」「◂ 收起」（与定时关闭同一套展开机制）。
      * 用到的宿主方法：player.on("trackChange")(2)、storage.get/set/remove(1)、menuClick(2, ui)。
      */
     const { SETTING, STORAGE, MENU } = __load("../core/constants");
@@ -718,7 +1045,7 @@
 
     function createHistory(ctx) {
       const splayer = ctx.splayer;
-      const state = { cache: null };
+      const state = { cache: null, expanded: false };
 
       function enabled() {
         return splayer.getSetting(SETTING.historyEnabled) === true;
@@ -826,26 +1153,43 @@
         if (value === false) state.cache = null;
       }
 
+      function setExpanded(value) {
+        state.expanded = !!value;
+        if (typeof ctx.refreshMenus === "function") ctx.refreshMenus();
+      }
+
       function menus() {
+        if (!state.expanded) return [{ id: MENU.historyMore, label: "最近播放 ▸" }];
         return [
-          { id: MENU.copyHistory, label: "复制最近播放记录" },
-          { id: MENU.clearHistory, label: "清空播放记录" },
+          { id: MENU.copyHistory, label: "复制最近 50 首" },
+          { id: MENU.clearHistory, label: "清空记录" },
+          { id: MENU.historyCollapse, label: "◂ 收起" },
         ];
       }
 
       async function onMenuClick(menuId) {
+        if (menuId === MENU.historyMore) {
+          setExpanded(true);
+          return { toast: "请选择操作" };
+        }
+        if (menuId === MENU.historyCollapse) {
+          setExpanded(false);
+          return { toast: "已收起" };
+        }
         if (menuId === MENU.copyHistory) {
           const text = await formatRecent(50);
+          setExpanded(false);
           return { copyText: text, toast: "已复制最近播放记录" };
         }
         if (menuId === MENU.clearHistory) {
           await clear();
+          setExpanded(false);
           return { toast: "已清空播放记录" };
         }
         return null;
       }
 
-      return { record, clear, load, formatRecent, onTrackChange, onSettingChange, menus, onMenuClick, toEntry, _state: state };
+      return { record, clear, load, formatRecent, onTrackChange, onSettingChange, menus, onMenuClick, setExpanded, toEntry, _state: state };
     }
 
     module.exports = { createHistory };
@@ -856,51 +1200,195 @@
     "use strict";
 
     /**
-     * 歌曲菜单动作：复制歌名 / 歌手 / “歌名 - 歌手”，打开对应平台页面。
+     * 歌曲菜单动作：「复制歌名 - 歌手」「复制歌曲链接」（歌名 - 歌手 + 平台页面地址，可直接粘贴分享）。
+     * 旧版单独的「复制歌名」「复制歌手」已合并：90% 的复制场景要的就是「歌名 - 歌手」这一条。
      * 用到的宿主方法：register.menus(2, ui)、on("menuClick")(2, ui)。
      */
-    const { SETTING, MENU } = __load("../core/constants");
-    const { artistsText, titleArtistsText, platformUrl } = __load("../core/track");
-
+    const { MENU } = __load("../core/constants");
+    const { platformUrl, titleArtistsText } = __load("../core/track");
     function createTrackMenu(ctx) {
-      const splayer = ctx.splayer;
-
-      function enabled() {
-        return splayer.getSetting(SETTING.menuEnabled) !== false;
-      }
-
       function menus() {
-        if (!enabled()) return [];
         return [
-          { id: MENU.copyTitle, label: "复制歌名" },
-          { id: MENU.copyArtists, label: "复制歌手" },
-          { id: MENU.copyTitleArtists, label: "复制“歌名 - 歌手”" },
-          { id: MENU.openPlatform, label: "打开平台歌曲页面" },
+          { id: MENU.copyTitleArtists, label: "复制歌名 - 歌手" },
+          { id: MENU.copyLink, label: "复制歌曲链接" },
         ];
       }
 
-      async function onMenuClick(menuId, track) {
-        switch (menuId) {
-          case MENU.copyTitle:
-            return { copyText: (track && track.title) || "", toast: "已复制歌名" };
-          case MENU.copyArtists:
-            return { copyText: artistsText(track), toast: "已复制歌手" };
-          case MENU.copyTitleArtists:
-            return { copyText: titleArtistsText(track), toast: "已复制" };
-          case MENU.openPlatform: {
-            const url = platformUrl(track);
-            if (!url) return { toast: "该曲目不是内置在线平台歌曲，无法打开页面" };
-            return { openUrl: url };
-          }
-          default:
-            return null;
-        }
+      /** 「在浏览器中打开」排在评论 / 定时之后，单独一个方法供入口层按顺序拼接 */
+      function openMenu() {
+        return { id: MENU.openPlatform, label: "在浏览器中打开" };
       }
 
-      return { menus, onMenuClick };
+      async function onOpen(menuId, track) {
+        if (menuId !== MENU.openPlatform) return null;
+        const url = platformUrl(track);
+        return url ? { openUrl: url } : { toast: "这首歌没有网页版" };
+      }
+
+      function shareText(track) {
+        const url = platformUrl(track);
+        if (!url) return null;
+        return titleArtistsText(track) + "\n" + url;
+      }
+
+      async function onMenuClick(menuId, track) {
+        if (menuId === MENU.copyTitleArtists) {
+          return { copyText: titleArtistsText(track), toast: "已复制歌名和歌手" };
+        }
+        if (menuId === MENU.copyLink) {
+          const text = shareText(track);
+          if (!text) return { toast: "这首歌没有分享链接" };
+          return { copyText: text, toast: "已复制歌曲链接" };
+        }
+        return null;
+      }
+
+      return { menus, openMenu, onOpen, onMenuClick, shareText };
     }
 
     module.exports = { createTrackMenu };
+
+  });
+  // ---- features/comment-tools.js ----
+  __define("features/comment-tools.js", function (module, exports, __load) {
+    "use strict";
+
+    /**
+     * 评论工具：读取内置平台的热门评论并复制为文本。
+     *
+     * 背景：宿主当前评论界面是固定尺寸的 SDialog（见 README 的「评论全屏」核对），
+     * 插件 API 没有打开/调整宿主 UI 的能力，所以无法把宿主评论改成全屏。
+     * 这里提供插件侧能做到的替代：通过官方 api.call 读取热门评论后一键复制，
+     * 方便粘贴到全屏笔记 / 弹幕工具；只读、不发送评论、不改动账号数据。
+     *
+     * 用到的宿主方法：register.menus(2, ui)、on("menuClick")(2, ui)、api.call(4, api)。
+     */
+    const { MENU, PLATFORM_NAME } = __load("../core/constants");
+    const { artistsText } = __load("../core/track");
+
+    const MAX_COMMENTS = 20;
+    const MAX_TEXT_LENGTH = 500;
+
+    function createCommentTools(ctx) {
+      const splayer = ctx.splayer;
+
+      function menus() {
+        return [{ id: MENU.commentCopyHot, label: "复制热门评论" }];
+      }
+
+      function platformId(track) {
+        if (!track || !track.source) return "";
+        if (track.source === "netease") return track.id ? String(track.id) : "";
+        if (track.source === "qqmusic" || track.source === "kugou") {
+          const id = track.extId || track.id;
+          return id ? String(id) : "";
+        }
+        return "";
+      }
+
+      function requestArgs(track, id) {
+        if (track.source === "netease") {
+          return ["netease", "comment_hot", { id: id, type: "R_SO_4_", limit: MAX_COMMENTS, offset: 0 }];
+        }
+        if (track.source === "qqmusic") {
+          return ["qqmusic", "comment", { id: id, type: "hot", page: 1, limit: MAX_COMMENTS }];
+        }
+        return ["kugou", "comment", { id: id, page: 1, limit: MAX_COMMENTS }];
+      }
+
+      function cleanText(value) {
+        const text = String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+        return text.length > MAX_TEXT_LENGTH ? text.slice(0, MAX_TEXT_LENGTH) + "…" : text;
+      }
+
+      /** 宿主 api.call 的返回包装：netease 为 { ok, status, body }，QQ/酷狗为 { ok, data } */
+      function normalizeComments(source, res) {
+        if (!res || res.ok === false) return [];
+        if (source === "netease") {
+          const body = res.body || {};
+          const list = body.hotComments || body.comments || (body.data && body.data.comments) || [];
+          return list.map(function (item) {
+            return {
+              userName: cleanText(item && item.user && item.user.nickname) || "匿名用户",
+              text: cleanText(item && item.content),
+              likedCount: item && Number.isFinite(item.likedCount) ? item.likedCount : null,
+            };
+          }).filter(function (item) { return item.text; });
+        }
+        if (source === "qqmusic") {
+          const body = res.data || {};
+          const list = body.comments || [];
+          return list.map(function (item) {
+            return {
+              userName: cleanText(item && item.Nick) || "匿名用户",
+              text: cleanText(item && item.Content),
+              likedCount: item && Number.isFinite(item.PraiseNum) ? item.PraiseNum : null,
+            };
+          }).filter(function (item) { return item.text; });
+        }
+        if (source === "kugou") {
+          const body = res.data || {};
+          const list = (body.data && body.data.list) || body.list || [];
+          return list.map(function (item) {
+            const liked = item && item.like && item.like.count;
+            return {
+              userName: cleanText(item && item.user_name) || "匿名用户",
+              text: cleanText(item && item.content),
+              likedCount: Number.isFinite(liked) ? liked : null,
+            };
+          }).filter(function (item) { return item.text; });
+        }
+        return [];
+      }
+
+      function formatComments(track, comments) {
+        const title = (track && track.title) || "未知歌曲";
+        const artists = artistsText(track);
+        const lines = ["《" + title + "》" + (artists ? " - " + artists : "") + " 热门评论"];
+        comments.slice(0, MAX_COMMENTS).forEach(function (item, index) {
+          const likes = item.likedCount !== null && item.likedCount !== undefined ? "（赞 " + item.likedCount + "）" : "";
+          lines.push(index + 1 + ". " + item.userName + "：" + item.text + likes);
+        });
+        return lines.join("\n");
+      }
+
+      async function fetchHotComments(track) {
+        const id = platformId(track);
+        if (!id) return { ok: false, reason: "unsupported" };
+        const args = requestArgs(track, id);
+        const response = await splayer.api.call(args[0], args[1], args[2]);
+        if (!response || response.ok === false) {
+          return { ok: false, reason: "api", error: response && response.error };
+        }
+        const comments = normalizeComments(track.source, response);
+        return { ok: true, comments: comments, platformName: PLATFORM_NAME[track.source] || track.source };
+      }
+
+      async function onMenuClick(menuId, track) {
+        if (menuId !== MENU.commentCopyHot) return null;
+        if (!track || !platformId(track)) {
+          return { toast: "这首歌不支持查看评论" };
+        }
+        try {
+          const result = await fetchHotComments(track);
+          if (!result.ok) {
+            if (result.reason === "unsupported") return { toast: "这首歌不支持查看评论" };
+            splayer.log.warn("[toolkit] comments: api failed", result.error || result.reason);
+            return { toast: "获取评论失败" };
+          }
+          if (!result.comments.length) return { toast: "这首歌暂无热门评论" };
+          const text = formatComments(track, result.comments);
+          return { copyText: text, toast: "已复制 " + result.comments.length + " 条热门评论" };
+        } catch (error) {
+          splayer.log.warn("[toolkit] comments: fetch failed", error);
+          return { toast: "获取评论失败" };
+        }
+      }
+
+      return { menus, onMenuClick, fetchHotComments, normalizeComments, formatComments, platformId, MAX_COMMENTS };
+    }
+
+    module.exports = { createCommentTools, MAX_COMMENTS };
 
   });
   // ---- features/lyric-fallback.js ----
@@ -1290,33 +1778,111 @@
     const { createClock } = __load("./core/clock");
     const { createSleepTimer } = __load("./features/sleep-timer");
     const { createVolumeLimiter } = __load("./features/volume-limiter");
+    const { createVolumeFade } = __load("./features/volume-fade");
     const { createHistory } = __load("./features/history");
     const { createTrackMenu } = __load("./features/track-menu");
+    const { createCommentTools } = __load("./features/comment-tools");
     const { createLyricFallback } = __load("./features/lyric-fallback");
     const { createCoverFallback } = __load("./features/cover-fallback");
 
-    /** 设置声明：每个功能一个开关，附该功能的参数 */
+    /** 设置声明：保持 12 项以内，每项说明「对用户意味着什么」，不写实现细节与产品名 */
     function buildSettings() {
       return [
-        { key: SETTING.sleepEnabled, type: "switch", label: "睡眠定时（用菜单启动）", default: false, description: "在歌曲右键菜单 / 播放栏更多菜单中选择“睡眠定时”后生效" },
-        { key: SETTING.sleepMode, type: "select", label: "睡眠定时方式", default: "countdown", options: [ { label: "倒计时后暂停", value: "countdown" }, { label: "当前曲目播完后暂停", value: "trackEnd" } ] },
-        { key: SETTING.sleepMinutes, type: "number", label: "倒计时（分钟）", default: 30, min: 1, max: 720 },
-        { key: SETTING.sleepFadeSeconds, type: "number", label: "结束前音量渐出（秒）", default: 10, min: 0, max: 120 },
+        {
+          key: SETTING.sleepMenuEnabled,
+          type: "switch",
+          label: "定时关闭",
+          default: true,
+          description: "在歌曲菜单里显示「N 分钟后关闭」等定时项；关闭后隐藏这些菜单",
+        },
+        {
+          key: SETTING.sleepMinutes,
+          type: "number",
+          label: "默认关闭时长",
+          default: 30,
+          min: 1,
+          max: 720,
+          description: "菜单第一键使用的分钟数；点「更多时长」选过的时长会成为新的默认",
+        },
+        {
+          key: SETTING.sleepFadeSeconds,
+          type: "number",
+          label: "关闭前音量渐淡",
+          default: 10,
+          min: 0,
+          max: 120,
+          description: "最后几秒把音量慢慢降到 0 再暂停；填 0 表示到点直接暂停",
+        },
 
-        { key: SETTING.menuEnabled, type: "switch", label: "歌曲菜单：复制信息 / 打开平台页面", default: true },
+        {
+          key: SETTING.historyEnabled,
+          type: "switch",
+          label: "播放记录",
+          default: true,
+          description: "自动记下最近播过的歌，可从菜单一键复制出来",
+        },
+        {
+          key: SETTING.historyLimit,
+          type: "number",
+          label: "播放记录保留条数",
+          default: 100,
+          min: 10,
+          max: 1000,
+        },
 
-        { key: SETTING.historyEnabled, type: "switch", label: "记录播放历史", default: true, description: "保存在插件私有存储中，可通过菜单复制或清空" },
-        { key: SETTING.historyLimit, type: "number", label: "播放历史最多保留（条）", default: 100, min: 10, max: 1000 },
+        {
+          key: SETTING.lyricEnabled,
+          type: "switch",
+          label: "歌词补全",
+          default: true,
+          description: "内置源找不到歌词时自动联网查找",
+        },
+        {
+          key: SETTING.coverEnabled,
+          type: "switch",
+          label: "封面补全",
+          default: true,
+          description: "歌曲没有封面时自动联网匹配",
+        },
 
-        { key: SETTING.lyricEnabled, type: "switch", label: "歌词补全（LRCLIB）", default: true, description: "内置歌词源没有结果时，用歌名 / 歌手匹配在线歌词" },
-        { key: SETTING.coverEnabled, type: "switch", label: "封面补全（iTunes）", default: true, description: "曲目没有封面时，用歌名 / 歌手匹配在线封面" },
+        {
+          key: SETTING.fadeInEnabled,
+          type: "switch",
+          label: "切歌时音量渐入",
+          default: false,
+          description: "每首歌开始时从无声平滑升到当前音量，避免突然响起",
+        },
 
-        { key: SETTING.volumeEnabled, type: "switch", label: "音量上限", default: false, description: "切歌或继续播放时，把超过上限的音量压回上限" },
-        { key: SETTING.volumeMax, type: "number", label: "最大音量（%）", default: 80, min: 10, max: 100 },
-        { key: SETTING.volumeNightEnabled, type: "switch", label: "夜间模式", default: false },
-        { key: SETTING.volumeNightMax, type: "number", label: "夜间最大音量（%）", default: 30, min: 0, max: 100 },
-        { key: SETTING.volumeNightStart, type: "text", label: "夜间开始（HH:MM）", default: "23:00", placeholder: "23:00" },
-        { key: SETTING.volumeNightEnd, type: "text", label: "夜间结束（HH:MM）", default: "07:00", placeholder: "07:00" },
+        {
+          key: SETTING.volumeEnabled,
+          type: "switch",
+          label: "音量上限",
+          default: false,
+          description: "切歌或继续播放时，把超过上限的音量压回上限",
+        },
+        {
+          key: SETTING.volumeMax,
+          type: "number",
+          label: "音量上限",
+          default: 80,
+          min: 10,
+          max: 100,
+        },
+        {
+          key: SETTING.volumeNightEnabled,
+          type: "switch",
+          label: "夜间降低音量上限",
+          default: false,
+          description: "夜间时段内上限自动减半",
+        },
+        {
+          key: SETTING.volumeNightRange,
+          type: "text",
+          label: "夜间时段",
+          default: "23:00-07:00",
+          placeholder: "23:00-07:00",
+          description: "格式 时:分-时:分，可以跨零点",
+        },
       ];
     }
 
@@ -1327,18 +1893,26 @@
     function createToolkit(ctx) {
       const splayer = ctx.splayer;
       const clock = createClock(ctx.clock);
-      const context = { splayer: splayer, clock: clock };
+      const context = { splayer: splayer, clock: clock, refreshMenus: refreshMenus };
 
       const sleep = createSleepTimer(context);
       const limiter = createVolumeLimiter(context);
+      const fade = createVolumeFade(Object.assign({}, context, { sleep: sleep, limiter: limiter }));
       const history = createHistory(context);
       const menu = createTrackMenu(context);
+      const comments = createCommentTools(context);
       const lyric = createLyricFallback(context);
       const cover = createCoverFallback(context);
 
-      /** 汇总菜单：歌曲动作 + 睡眠定时 + 播放历史 */
+      /** 汇总菜单（顺序即用户看到的顺序）：歌曲动作 → 评论 → 定时关闭 → 浏览器打开 → 最近播放 */
       function buildMenus() {
-        return [].concat(menu.menus(), sleep.menus(), history.menus());
+        return [].concat(
+          menu.menus(),
+          comments.menus(),
+          sleep.menus(),
+          [menu.openMenu()],
+          history.menus(),
+        );
       }
 
       /** 汇总元数据扩展源 */
@@ -1352,6 +1926,10 @@
         const track = (req && req.track) || null;
         let res = await menu.onMenuClick(menuId, track);
         if (res) return res;
+        res = await menu.onOpen(menuId, track);
+        if (res) return res;
+        res = await comments.onMenuClick(menuId, track);
+        if (res) return res;
         res = await sleep.onMenuClick(menuId);
         if (res) return res;
         res = await history.onMenuClick(menuId);
@@ -1359,10 +1937,12 @@
         return {};
       }
 
-      /** 每次调用 register 后，宿主都会向已就绪插件补发一次当前播放快照（trackChange + playStateChange）。
-       *  这里记录待消费的快照数，让事件分发器把对应事件标记为快照，避免误当成真实切歌。 */
+      /** 每次调用 register 后，宿主都会向已就绪插件补发一次当前播放快照
+       *  （trackChange + lyricChange + playStateChange）。这里记录待消费快照数：
+       *  pendingSnapshots > 0 时的 trackChange / playStateChange 都标记为快照，
+       *  并在 playStateChange 到达时消费一次，避免误触发播完暂停 / 历史 / 音量渐入。 */
       let pendingSnapshots = 0;
-      let inSnapshot = false;
+      let started = false;
 
       function registerAll() {
         pendingSnapshots += 1;
@@ -1375,56 +1955,59 @@
         });
       }
 
-      /** 设置变化：只有影响菜单项的设置（menuEnabled）才重新注册 menus。
-       *  - register 的 menus 字段会整体替换，但已就绪插件每次 register 时宿主都会补发一次当前播放快照；
-       *    因此其它设置变化不调用 register，避免多余快照（真实行为见宿主 registry.onRegistered）。
-       *  - sources 不在这里重注册：文档说明 sources 每次脚本加载只声明一次，
-       *    运行时关闭歌词 / 封面开关由各 handler 自己返回空结果。 */
+      /** 菜单文案 / 展开状态变化时只重新注册 menus；宿主会补发快照，入口层按 pendingSnapshots 门控 */
+      function refreshMenus() {
+        if (!started) return;
+        pendingSnapshots += 1;
+        splayer.register({ menus: buildMenus() });
+      }
+
+      /** 设置变化：影响菜单的设置由这里同步刷新；源仍只在加载时声明一次 */
       function onSettingChange(key, value) {
-        if (key === SETTING.menuEnabled) {
-          pendingSnapshots += 1;
-          splayer.register({ menus: buildMenus() });
+        if (key === SETTING.sleepMenuEnabled || key === SETTING.sleepMinutes) {
+          refreshMenus();
+          if (key === SETTING.sleepMenuEnabled && value === false) sleep.onSettingChange(key, value);
+          return;
         }
         switch (key) {
-          case SETTING.sleepEnabled: sleep.onSettingChange(value); break;
-          case SETTING.historyEnabled: history.onSettingChange(value); break;
+          case SETTING.historyEnabled:
+            history.onSettingChange(value);
+            break;
+          case SETTING.fadeInEnabled:
+            fade.onSettingChange(value);
+            break;
           case SETTING.volumeEnabled:
           case SETTING.volumeMax:
           case SETTING.volumeNightEnabled:
-          case SETTING.volumeNightMax:
-          case SETTING.volumeNightStart:
-          case SETTING.volumeNightEnd:
+          case SETTING.volumeNightRange:
             limiter.onSettingChange(value);
             break;
-          default: break;
+          default:
+            break;
         }
       }
 
       function start() {
         registerAll();
         Object.keys(SETTING).forEach(function (name) {
-          splayer.onSettingChange(SETTING[name], function (value) { onSettingChange(SETTING[name], value); });
+          splayer.onSettingChange(SETTING[name], function (value) {
+            onSettingChange(SETTING[name], value);
+          });
         });
 
         splayer.player.on("trackChange", function (data) {
-          let snapshot = false;
-          if (pendingSnapshots > 0 && !inSnapshot) {
-            snapshot = true;
-            inSnapshot = true;
-          }
+          const snapshot = pendingSnapshots > 0;
           sleep.onTrackChange(data, snapshot);
-          limiter.onTrackChange(data);
+          limiter.onTrackChange(data, snapshot);
+          fade.onTrackChange(data, snapshot);
           history.onTrackChange(data, snapshot);
         });
         splayer.player.on("playStateChange", function (data) {
-          let snapshot = false;
-          if (inSnapshot) {
-            snapshot = true;
-            inSnapshot = false;
-            pendingSnapshots = Math.max(0, pendingSnapshots - 1);
-          }
+          const snapshot = pendingSnapshots > 0;
+          if (snapshot) pendingSnapshots = Math.max(0, pendingSnapshots - 1);
           sleep.onPlayStateChange(data, snapshot);
-          limiter.onPlayStateChange(data);
+          limiter.onPlayStateChange(data, snapshot);
+          fade.onPlayStateChange(data, snapshot);
         });
 
         splayer.on("menuClick", onMenuClick);
@@ -1436,13 +2019,29 @@
         splayer.on("musicLyric", function (req) { return lyric.onMusicLyric(req); });
         splayer.on("musicPic", function (req) { return cover.onMusicPic(req); });
 
+        started = true;
         sleep.restore();
         limiter.enforce();
         splayer.log.info("[toolkit] ready", PLUGIN_VERSION, "apiLevel", splayer.apiLevel);
       }
 
-      return { start, registerAll, onMenuClick, onSettingChange, buildMenus, buildSources, buildSettings,
-        sleep: sleep, limiter: limiter, history: history, menu: menu, lyric: lyric, cover: cover };
+      return {
+        start,
+        registerAll,
+        onMenuClick,
+        onSettingChange,
+        buildMenus,
+        buildSources,
+        buildSettings,
+        sleep: sleep,
+        limiter: limiter,
+        fade: fade,
+        history: history,
+        menu: menu,
+        comments: comments,
+        lyric: lyric,
+        cover: cover,
+      };
     }
 
     module.exports = { createToolkit, buildSettings, PLUGIN_ID, PLUGIN_VERSION, API_LEVEL };

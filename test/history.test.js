@@ -44,16 +44,35 @@ test("播放历史：同一曲目 10 秒内重复触发不重复记录，之后�
   assert.equal((await host.storage.get(STORAGE.history))[0].playedAt, 20000);
 });
 
-test("播放历史：菜单复制最近记录 / 清空", async () => {
-  const { host, t } = boot();
+test("播放记录：菜单收起 1 条，展开后复制 / 清空 / 收起，操作后自动收起", async () => {
+  const { host, tk, t } = boot();
+  assert.deepEqual(tk.history.menus().map((m) => m.label), ["最近播放 ▸"]);
   await t.playTrack(makeTrack({ id: "1", title: "A" }));
+  const open = await t.clickMenu(MENU.historyMore);
+  assert.equal(open.toast, "请选择操作");
+  assert.deepEqual(tk.history.menus().map((m) => m.label), ["复制最近 50 首", "清空记录", "◂ 收起"]);
+
   const res = await t.clickMenu(MENU.copyHistory);
   assert.equal(res.copyText, "01. A - 周杰伦（叶惠美）");
   assert.equal(res.toast, "已复制最近播放记录");
+  assert.deepEqual(tk.history.menus().map((m) => m.label), ["最近播放 ▸"], "复制后自动收起");
+
+  await t.clickMenu(MENU.historyMore);
   const cleared = await t.clickMenu(MENU.clearHistory);
   assert.equal(cleared.toast, "已清空播放记录");
   assert.equal(await host.storage.get(STORAGE.history), null);
-  assert.equal((await t.clickMenu(MENU.copyHistory)).copyText, "暂无播放记录");
+  assert.deepEqual(tk.history.menus().map((m) => m.label), ["最近播放 ▸"], "清空后自动收起");
+
+  await t.clickMenu(MENU.historyMore);
+  await t.clickMenu(MENU.clearHistory);
+  await t.clickMenu(MENU.historyMore);
+  const res2 = await t.clickMenu(MENU.copyHistory);
+  assert.equal(res2.copyText, "暂无播放记录");
+
+  await t.clickMenu(MENU.historyMore);
+  const closed = await t.clickMenu(MENU.historyCollapse);
+  assert.equal(closed.toast, "已收起");
+  assert.deepEqual(tk.history.menus().map((m) => m.label), ["最近播放 ▸"]);
 });
 
 test("播放历史：关闭开关后不再记录", async () => {
@@ -86,7 +105,7 @@ test("播放历史：切菜单开关触发重新注册后宿主补发的快照�
   const stored = await host.storage.get(STORAGE.history);
   assert.equal(stored.length, 1);
   const firstTs = stored[0].playedAt;
-  host._test.changeSetting(SETTING.menuEnabled, false);
+  host._test.changeSetting(SETTING.sleepMenuEnabled, false);
   t.prime(makeTrack({ id: "1", title: "A" }), "playing"); // 重新注册后的当前曲目快照
   await new Promise((r) => setTimeout(r, 0));
   const after = await host.storage.get(STORAGE.history);

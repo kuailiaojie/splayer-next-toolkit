@@ -1,7 +1,7 @@
 {
   "name": "splayer-next-toolkit",
-  "version": "1.0.0",
-  "description": "SPlayer Next 综合增强插件：睡眠定时、播放历史、歌曲菜单、歌词/封面补全、音量上限",
+  "version": "1.1.0",
+  "description": "SPlayer Next 综合增强插件：菜单一键定时关闭、播放记录、歌曲链接与热门评论复制、歌词/封面补全、音量渐入与上限",
   "private": true,
   "type": "commonjs",
   "license": "MIT",

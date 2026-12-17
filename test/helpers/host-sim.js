@@ -20,7 +20,7 @@ const { makeTrack } = require("./fake-host");
 
 const HOST_API_LEVEL = 5;
 const VALID_GRANTS = ["network", "control", "ui", "library", "api"];
-const FIELD_LIMITS = { name: 64, description: 512, author: 64, homepage: 1024, version: 36, changelog: 1000 };
+const FIELD_LIMITS = { name: 64, description: 512, author: 64, homepage: 1024, updateUrl: 1024, version: 36, changelog: 1000 };
 const DEFAULT_DIST = path.resolve(__dirname, "..", "..", "dist", "splayer-next-toolkit.user.js");
 
 /** 与宿主 loader.ts 相同的头部解析规则 */
@@ -149,7 +149,7 @@ function loadPlugin(options) {
   let registration = { events: [], controls: false, settings: [], menus: [] };
   const logs = [];
   const notifications = [];
-  const calls = { register: 0, request: [], setVolume: [], pause: [], play: [], next: [], prev: [], seek: [] };
+  const calls = { register: 0, request: [], setVolume: [], pause: [], play: [], next: [], prev: [], seek: [], api: [] };
   const requestLog = [];
   let ready = false;
   let pendingPrimeTimers = 0;
@@ -340,7 +340,12 @@ function loadPlugin(options) {
       searchLibrary() { checkGrant("library"); return Promise.resolve({ total: 0, tracks: [] }); },
     },
     api: {
-      call() { checkGrant("api"); return Promise.reject(new Error("not implemented in host-sim")); },
+      call(platform, name, params) {
+        checkGrant("api");
+        calls.api.push({ platform, name, params: cloneData(params || {}) });
+        if (typeof opts.api === "function") return Promise.resolve(opts.api(platform, name, params || {}));
+        return Promise.reject(new Error("no api handler in host-sim: " + platform + "." + name));
+      },
     },
   };
 

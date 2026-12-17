@@ -48,9 +48,7 @@ test("音量上限：夜间模式跨零点时段使用更低上限", async () =>
   host._test.changeSetting(SETTING.volumeEnabled, true);
   host._test.changeSetting(SETTING.volumeMax, 100);
   host._test.changeSetting(SETTING.volumeNightEnabled, true);
-  host._test.changeSetting(SETTING.volumeNightMax, 20);
-  host._test.changeSetting(SETTING.volumeNightStart, "23:00");
-  host._test.changeSetting(SETTING.volumeNightEnd, "07:00");
+  host._test.changeSetting(SETTING.volumeNightRange, "23:00-07:00");
   const limiter = createToolkit({ splayer: host, clock: host._test }).limiter;
 
   // 用固定时间验证窗口判断：23:30 在夜间，12:00 不在，00:30 在，07:00 不在
@@ -62,19 +60,24 @@ test("音量上限：夜间模式跨零点时段使用更低上限", async () =>
   assert.equal(limiter.parseHm("7:5"), null);
   assert.equal(limiter.parseHm("24:00"), null);
   assert.equal(limiter.parseHm("07:05"), 7 * 60 + 5);
+  assert.deepEqual(limiter.parseRange("23:00-07:00"), { start: 23 * 60, end: 7 * 60 });
+  assert.deepEqual(limiter.parseRange(" 0:30 - 6:00 "), { start: 30, end: 6 * 60 });
+  assert.equal(limiter.parseRange("23:00"), null);
+  assert.equal(limiter.parseRange("25:00-07:00"), null);
 
+  // 夜间上限 = 音量上限的一半：上限 100 → 夜间 50
   const night = limiter.currentCap(new Date(2026, 0, 1, 23, 30).getTime());
-  assert.deepEqual(night, { cap: 0.2, reason: "night" });
+  assert.deepEqual(night, { cap: 0.5, reason: "night" });
   const day = limiter.currentCap(new Date(2026, 0, 1, 12, 0).getTime());
   assert.deepEqual(day, { cap: 1, reason: "day" });
   assert.match(limiter.describe(new Date(2026, 0, 1, 23, 30).getTime()), /夜间/);
 });
 
-test("音量上限：非法 HH:MM 时忽略夜间设置", async () => {
+test("音量上限：非法时段文本时忽略夜间设置", async () => {
   const { host } = boot();
   host._test.changeSetting(SETTING.volumeEnabled, true);
   host._test.changeSetting(SETTING.volumeNightEnabled, true);
-  host._test.changeSetting(SETTING.volumeNightStart, "abc");
+  host._test.changeSetting(SETTING.volumeNightRange, "abc");
   const limiter = createToolkit({ splayer: host, clock: host._test }).limiter;
   assert.equal(limiter.currentCap(new Date(2026, 0, 1, 23, 30).getTime()).reason, "day");
 });

@@ -1,48 +1,50 @@
 "use strict";
 
 /**
- * 歌曲菜单动作：复制歌名 / 歌手 / “歌名 - 歌手”，打开对应平台页面。
+ * 歌曲菜单动作：「复制歌名 - 歌手」「复制歌曲链接」（歌名 - 歌手 + 平台页面地址，可直接粘贴分享）。
+ * 旧版单独的「复制歌名」「复制歌手」已合并：90% 的复制场景要的就是「歌名 - 歌手」这一条。
  * 用到的宿主方法：register.menus(2, ui)、on("menuClick")(2, ui)。
  */
-const { SETTING, MENU } = require("../core/constants");
-const { artistsText, titleArtistsText, platformUrl } = require("../core/track");
-
+const { MENU } = require("../core/constants");
+const { platformUrl, titleArtistsText } = require("../core/track");
 function createTrackMenu(ctx) {
-  const splayer = ctx.splayer;
-
-  function enabled() {
-    return splayer.getSetting(SETTING.menuEnabled) !== false;
-  }
-
   function menus() {
-    if (!enabled()) return [];
     return [
-      { id: MENU.copyTitle, label: "复制歌名" },
-      { id: MENU.copyArtists, label: "复制歌手" },
-      { id: MENU.copyTitleArtists, label: "复制“歌名 - 歌手”" },
-      { id: MENU.openPlatform, label: "打开平台歌曲页面" },
+      { id: MENU.copyTitleArtists, label: "复制歌名 - 歌手" },
+      { id: MENU.copyLink, label: "复制歌曲链接" },
     ];
   }
 
-  async function onMenuClick(menuId, track) {
-    switch (menuId) {
-      case MENU.copyTitle:
-        return { copyText: (track && track.title) || "", toast: "已复制歌名" };
-      case MENU.copyArtists:
-        return { copyText: artistsText(track), toast: "已复制歌手" };
-      case MENU.copyTitleArtists:
-        return { copyText: titleArtistsText(track), toast: "已复制" };
-      case MENU.openPlatform: {
-        const url = platformUrl(track);
-        if (!url) return { toast: "该曲目不是内置在线平台歌曲，无法打开页面" };
-        return { openUrl: url };
-      }
-      default:
-        return null;
-    }
+  /** 「在浏览器中打开」排在评论 / 定时之后，单独一个方法供入口层按顺序拼接 */
+  function openMenu() {
+    return { id: MENU.openPlatform, label: "在浏览器中打开" };
   }
 
-  return { menus, onMenuClick };
+  async function onOpen(menuId, track) {
+    if (menuId !== MENU.openPlatform) return null;
+    const url = platformUrl(track);
+    return url ? { openUrl: url } : { toast: "这首歌没有网页版" };
+  }
+
+  function shareText(track) {
+    const url = platformUrl(track);
+    if (!url) return null;
+    return titleArtistsText(track) + "\n" + url;
+  }
+
+  async function onMenuClick(menuId, track) {
+    if (menuId === MENU.copyTitleArtists) {
+      return { copyText: titleArtistsText(track), toast: "已复制歌名和歌手" };
+    }
+    if (menuId === MENU.copyLink) {
+      const text = shareText(track);
+      if (!text) return { toast: "这首歌没有分享链接" };
+      return { copyText: text, toast: "已复制歌曲链接" };
+    }
+    return null;
+  }
+
+  return { menus, openMenu, onOpen, onMenuClick, shareText };
 }
 
 module.exports = { createTrackMenu };

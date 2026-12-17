@@ -1,7 +1,8 @@
 "use strict";
 
 /**
- * 播放历史：用 storage 记录最近播放过的曲目，菜单可复制最近 N 条、清空。
+ * 播放记录：用 storage 记录最近播放过的曲目；菜单收起时只占 1 条「最近播放 ▸」，
+ * 点开后才显示「复制最近 50 首」「清空记录」「◂ 收起」（与定时关闭同一套展开机制）。
  * 用到的宿主方法：player.on("trackChange")(2)、storage.get/set/remove(1)、menuClick(2, ui)。
  */
 const { SETTING, STORAGE, MENU } = require("../core/constants");
@@ -9,7 +10,7 @@ const { titleArtistsText, trackKey } = require("../core/track");
 
 function createHistory(ctx) {
   const splayer = ctx.splayer;
-  const state = { cache: null };
+  const state = { cache: null, expanded: false };
 
   function enabled() {
     return splayer.getSetting(SETTING.historyEnabled) === true;
@@ -117,26 +118,43 @@ function createHistory(ctx) {
     if (value === false) state.cache = null;
   }
 
+  function setExpanded(value) {
+    state.expanded = !!value;
+    if (typeof ctx.refreshMenus === "function") ctx.refreshMenus();
+  }
+
   function menus() {
+    if (!state.expanded) return [{ id: MENU.historyMore, label: "最近播放 ▸" }];
     return [
-      { id: MENU.copyHistory, label: "复制最近播放记录" },
-      { id: MENU.clearHistory, label: "清空播放记录" },
+      { id: MENU.copyHistory, label: "复制最近 50 首" },
+      { id: MENU.clearHistory, label: "清空记录" },
+      { id: MENU.historyCollapse, label: "◂ 收起" },
     ];
   }
 
   async function onMenuClick(menuId) {
+    if (menuId === MENU.historyMore) {
+      setExpanded(true);
+      return { toast: "请选择操作" };
+    }
+    if (menuId === MENU.historyCollapse) {
+      setExpanded(false);
+      return { toast: "已收起" };
+    }
     if (menuId === MENU.copyHistory) {
       const text = await formatRecent(50);
+      setExpanded(false);
       return { copyText: text, toast: "已复制最近播放记录" };
     }
     if (menuId === MENU.clearHistory) {
       await clear();
+      setExpanded(false);
       return { toast: "已清空播放记录" };
     }
     return null;
   }
 
-  return { record, clear, load, formatRecent, onTrackChange, onSettingChange, menus, onMenuClick, toEntry, _state: state };
+  return { record, clear, load, formatRecent, onTrackChange, onSettingChange, menus, onMenuClick, setExpanded, toEntry, _state: state };
 }
 
 module.exports = { createHistory };

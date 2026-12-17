@@ -1,15 +1,18 @@
 "use strict";
 
 /**
- * 音量上限 / 夜间模式
+ * 音量上限 / 夜间降低上限
  * - 全局上限 volumeMax：任何时候音量都不会超过它。
- * - 夜间模式：在 volumeNightStart~volumeNightEnd（HH:MM，支持跨零点）内，上限降为 volumeNightMax。
+ * - 夜间：在 volumeNightRange（"HH:MM-HH:MM"，支持跨零点）内，上限降为「音量上限」的一半。
  *
  * 宿主没有“音量变化”事件，也没有阻止用户调高音量的钩子，所以只能在
  * 切歌 / 恢复播放时读取 getStatus().volume 并把超限的音量压回上限。
  * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)。
  */
 const { SETTING } = require("../core/constants");
+
+const DEFAULT_RANGE = "23:00-07:00";
+const NIGHT_RATIO = 0.5;
 
 function createVolumeLimiter(ctx) {
   const splayer = ctx.splayer;
@@ -36,6 +39,16 @@ function createVolumeLimiter(ctx) {
     return h * 60 + m;
   }
 
+  /** 解析 "HH:MM-HH:MM"（允许两端有空格），非法返回 null */
+  function parseRange(value) {
+    const match = /^\s*(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s*$/.exec(String(value || ""));
+    if (!match) return null;
+    const start = parseHm(match[1]);
+    const end = parseHm(match[2]);
+    if (start === null || end === null) return null;
+    return { start: start, end: end };
+  }
+
   /** 当前时刻（分钟）是否落在 [start, end) 内，支持跨零点 */
   function inWindow(nowMinutes, start, end) {
     if (start === end) return true;
@@ -46,18 +59,25 @@ function createVolumeLimiter(ctx) {
   /** 当前生效的上限音量（0~1）及原因 */
   function currentCap(now) {
     const date = now ? new Date(now) : new Date();
-    const nightOn = splayer.getSetting(SETTING.volumeNightEnabled) === true;
-    if (nightOn) {
-      const start = parseHm(splayer.getSetting(SETTING.volumeNightStart));
-      const end = parseHm(splayer.getSetting(SETTING.volumeNightEnd));
-      if (start !== null && end !== null) {
+    const dayCap = readPercent(SETTING.volumeMax, 80);
+    if (splayer.getSetting(SETTING.volumeNightEnabled) === true) {
+      const range = parseRange(splayer.getSetting(SETTING.volumeNightRange));
+      if (range) {
         const minutes = date.getHours() * 60 + date.getMinutes();
-        if (inWindow(minutes, start, end)) {
-          return { cap: readPercent(SETTING.volumeNightMax, 30), reason: "night" };
+        if (inWindow(minutes, range.start, range.end)) {
+          return { cap: dayCap * NIGHT_RATIO, reason: "night" };
         }
       }
     }
-    return { cap: readPercent(SETTING.volumeMax, 80), reason: "day" };
+    return { cap: dayCap, reason: "day" };
+  }
+
+  /** 按当前上限约束任意音量（未启用上限时仅做 0~1 夹取）；供音量渐入等模块复用，避免互相打架 */
+  function capVolume(value) {
+    const v = Number(value);
+    const volume = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+    if (!enabled()) return volume;
+    return Math.min(volume, currentCap().cap);
   }
 
   /** 读取当前音量并在超限时压回上限；返回是否做了调整 */
@@ -100,7 +120,7 @@ function createVolumeLimiter(ctx) {
     return "音量上限：" + Math.round(cap * 100) + "%（" + (reason === "night" ? "夜间" : "全天") + "）";
   }
 
-  return { enforce, onTrackChange, onPlayStateChange, onSettingChange, describe, currentCap, inWindow, parseHm, _state: state };
+  return { enforce, capVolume, onTrackChange, onPlayStateChange, onSettingChange, describe, currentCap, inWindow, parseHm, parseRange, DEFAULT_RANGE, NIGHT_RATIO, _state: state };
 }
 
 module.exports = { createVolumeLimiter };

@@ -23,15 +23,17 @@ const MODULES = [
   "core/track.js",
   "features/sleep-timer.js",
   "features/volume-limiter.js",
+  "features/volume-fade.js",
   "features/history.js",
   "features/track-menu.js",
+  "features/comment-tools.js",
   "features/lyric-fallback.js",
   "features/cover-fallback.js",
   "index.js",
 ];
 
-/** 实际用到的权限：network(request)、control(播放控制/状态查询)、ui(菜单/notify) */
-const GRANT = ["network", "control", "ui"];
+/** 实际用到的权限：network(request)、control(播放控制/状态查询)、ui(菜单/notify)、api(评论热门接口 api.call) */
+const GRANT = ["network", "control", "ui", "api"];
 
 function manifest() {
   return [
@@ -39,8 +41,11 @@ function manifest() {
     " * @name SPlayer Next Toolkit",
     " * @id " + PLUGIN_ID,
     " * @version " + PLUGIN_VERSION,
-    " * @description 综合增强：睡眠定时、播放历史、歌曲菜单（复制/打开平台页）、歌词与封面补全、音量上限/夜间模式",
+    " * @description 让 SPlayer Next 更接近旧版体验：菜单一键定时关闭、播放记录、歌曲链接与热门评论复制、歌词/封面补全、音量渐入与上限",
     " * @author kxin",
+    " * @homepage https://github.com/kuailiaojie/splayer-next-toolkit",
+    " * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js",
+    " * @changelog v1.1.0：菜单精简为 7 条：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、最近播放展开；新增切歌音量渐入；设置项压缩到 12 项",
     " * @apiLevel " + API_LEVEL,
     " * @grant " + GRANT.join(" "),
     " */",

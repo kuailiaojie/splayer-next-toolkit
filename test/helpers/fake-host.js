@@ -17,7 +17,9 @@ function createFakeHost(options) {
   const playerHandlers = new Map();
   const actionHandlers = new Map();
   const registrations = [];
-  const calls = { setVolume: [], pause: [], notify: [], request: [], play: [], next: [], prev: [] };
+  const calls = { setVolume: [], pause: [], notify: [], request: [], play: [], next: [], prev: [], api: [] };
+  const apiResponses = [];
+  let apiHandler = null;
   const log = { debug: [], info: [], warn: [], error: [] };
   const responses = [];
   let status = Object.assign(
@@ -59,6 +61,16 @@ function createFakeHost(options) {
       if (next instanceof Error) throw next;
       return next;
     },
+    api: {
+      async call(platform, name, params) {
+        calls.api.push({ platform: platform, name: name, params: params || {} });
+        if (apiHandler) return apiHandler(platform, name, params || {});
+        const next = apiResponses.shift();
+        if (next === undefined) throw new Error("no programmed api response for " + platform + "." + name);
+        if (next instanceof Error) throw next;
+        return next;
+      },
+    },
     async notify(message) { calls.notify.push(message); },
     log: {
       debug() { log.debug.push(Array.from(arguments)); },
@@ -91,6 +103,8 @@ function createFakeHost(options) {
       calls: calls,
       log: log,
       responses: responses,
+      apiResponses: apiResponses,
+      setApiHandler(fn) { apiHandler = fn; },
       get status() { return status; },
       setStatus(patch) { Object.assign(status, patch); },
       changeSetting(key, value) {
