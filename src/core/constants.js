@@ -66,6 +66,12 @@ const MENU = Object.freeze({
   sleepTrackEnd: "sleepTrackEnd",
   sleepCancel: "sleepCancel",
 
+  /** 歌词 */
+  lyricMore: "lyricMore",
+  copyLyric: "copyLyric",
+  copyLyricLine: "copyLyricLine",
+  lyricCollapse: "lyricCollapse",
+
   /** 最近播放 */
   historyMore: "historyMore",
   copyHistory: "copyHistory",

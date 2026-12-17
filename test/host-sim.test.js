@@ -54,7 +54,7 @@ test("host-sim：按真实 loader 规则解析 dist 清单，就绪后注册并�
   assert.equal(host._test.pendingPrimes, 0, "初始快照应已送达并被消费");
   const reg = host._test.registration;
   assert.equal(reg.controls, true);
-  assert.deepEqual(reg.events, ["trackChange", "playStateChange"]);
+  assert.deepEqual(reg.events, ["trackChange", "lyricChange", "lineChange", "playStateChange"]);
   assert.ok(reg.settings.some((s) => s.key === SETTING.sleepMenuEnabled));
   assert.ok(reg.settings.some((s) => s.key === SETTING.fadeInEnabled));
   assert.ok(reg.menus.some((m) => m.id === MENU.copyTitleArtists));

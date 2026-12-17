@@ -29,6 +29,7 @@ const MODULES = [
   "features/comment-tools.js",
   "features/lyric-fallback.js",
   "features/cover-fallback.js",
+  "features/lyric-tools.js",
   "index.js",
 ];
 
@@ -41,11 +42,11 @@ function manifest() {
     " * @name SPlayer Next Toolkit",
     " * @id " + PLUGIN_ID,
     " * @version " + PLUGIN_VERSION,
-    " * @description 让 SPlayer Next 更接近旧版体验：菜单一键定时关闭、播放记录、歌曲链接与热门评论复制、歌词/封面补全、音量渐入与上限",
+    " * @description 让 SPlayer Next 更接近旧版体验：菜单一键定时关闭、播放记录、歌曲链接 / 热门评论 / 歌词复制、歌词/封面补全、音量渐入与上限",
     " * @author kxin",
     " * @homepage https://github.com/kuailiaojie/splayer-next-toolkit",
     " * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js",
-    " * @changelog v1.1.0：菜单精简为 7 条：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、最近播放展开；新增切歌音量渐入；设置项压缩到 12 项",
+    " * @changelog v1.1.0：菜单精简：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、最近播放展开；新增切歌音量渐入与歌词复制；设置项压缩到 12 项",
     " * @apiLevel " + API_LEVEL,
     " * @grant " + GRANT.join(" "),
     " */",

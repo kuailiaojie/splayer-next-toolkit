@@ -80,7 +80,7 @@ test("dist：在 vm 沙箱中加载后完成注册，菜单与事件可用", asy
   assert.ok(reg, "应调用 register");
   assert.equal(reg.controls, true);
   assert.ok(reg.settings.length >= 12);
-  assert.ok(reg.menus.length >= 7 && reg.menus.length <= 8);
+  assert.ok(reg.menus.length >= 8 && reg.menus.length <= 9);
   assert.ok(reg.sources["toolkit-lyric"] && reg.sources["toolkit-cover"]);
 
   const res = await host._test.clickMenu("copyTitleArtists", makeTrack());

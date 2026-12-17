@@ -2,11 +2,11 @@
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
  * @version 1.1.0
- * @description 让 SPlayer Next 更接近旧版体验：菜单一键定时关闭、播放记录、歌曲链接与热门评论复制、歌词/封面补全、音量渐入与上限
+ * @description 让 SPlayer Next 更接近旧版体验：菜单一键定时关闭、播放记录、歌曲链接 / 热门评论 / 歌词复制、歌词/封面补全、音量渐入与上限
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
- * @changelog v1.1.0：菜单精简为 7 条：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、最近播放展开；新增切歌音量渐入；设置项压缩到 12 项
+ * @changelog v1.1.0：菜单精简：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、最近播放展开；新增切歌音量渐入与歌词复制；设置项压缩到 12 项
  * @apiLevel 5
  * @grant network control ui api
  */
@@ -108,6 +108,12 @@
       sleepCollapse: "sleepCollapse",
       sleepTrackEnd: "sleepTrackEnd",
       sleepCancel: "sleepCancel",
+
+      /** 歌词 */
+      lyricMore: "lyricMore",
+      copyLyric: "copyLyric",
+      copyLyricLine: "copyLyricLine",
+      lyricCollapse: "lyricCollapse",
 
       /** 最近播放 */
       historyMore: "historyMore",
@@ -1766,6 +1772,97 @@
     module.exports = { createCoverFallback };
 
   });
+  // ---- features/lyric-tools.js ----
+  __define("features/lyric-tools.js", function (module, exports, __load) {
+    "use strict";
+
+    /**
+     * 歌词工具：把宿主已经解析好的歌词整段或当前句复制出来。
+     * 宿主在 lyricChange 里给出完整 LyricLine[]（含翻译 / 音译），lineChange 给出当前行下标；
+     * 插件只做缓存与拼接，不再自己请求歌词。
+     * 菜单收起时只占 1 条「歌词 ▸」，展开后「复制歌词」「复制当前句」「◂ 收起」。
+     * 用到的宿主方法：player.on("lyricChange" / "lineChange")(2)、register.menus(2, ui)、on("menuClick")(2, ui)。
+     */
+    const { MENU } = __load("../core/constants");
+
+    function lineText(line) {
+      if (!line || !Array.isArray(line.words)) return "";
+      return line.words.map(function (w) { return (w && w.word) || ""; }).join("");
+    }
+
+    function createLyricTools(ctx) {
+      const state = { lines: [], index: -1, expanded: false };
+
+      function setExpanded(value) {
+        state.expanded = !!value;
+        if (typeof ctx.refreshMenus === "function") ctx.refreshMenus();
+      }
+
+      function menus() {
+        if (!state.expanded) return [{ id: MENU.lyricMore, label: "歌词 ▸" }];
+        return [
+          { id: MENU.copyLyric, label: "复制歌词" },
+          { id: MENU.copyLyricLine, label: "复制当前句" },
+          { id: MENU.lyricCollapse, label: "◂ 收起" },
+        ];
+      }
+
+      function fullText() {
+        return state.lines
+          .map(function (line) {
+            const text = lineText(line);
+            if (!text) return "";
+            return line.translatedLyric ? text + "（" + line.translatedLyric + "）" : text;
+          })
+          .filter(Boolean)
+          .join("\n");
+      }
+
+      function currentText() {
+        const line = state.lines[state.index];
+        const text = lineText(line);
+        if (!text) return "";
+        return line.translatedLyric ? text + "（" + line.translatedLyric + "）" : text;
+      }
+
+      function onLyricChange(data) {
+        state.lines = (data && Array.isArray(data.lines)) ? data.lines : [];
+        if (state.index >= state.lines.length) state.index = -1;
+      }
+
+      function onLineChange(data) {
+        state.index = data && Number.isInteger(data.index) ? data.index : -1;
+      }
+
+      async function onMenuClick(menuId) {
+        if (menuId === MENU.lyricMore) {
+          setExpanded(true);
+          return { toast: "请选择操作" };
+        }
+        if (menuId === MENU.lyricCollapse) {
+          setExpanded(false);
+          return { toast: "已收起" };
+        }
+        if (menuId === MENU.copyLyric) {
+          const text = fullText();
+          setExpanded(false);
+          if (!text) return { toast: "这首歌没有歌词" };
+          return { copyText: text, toast: "已复制歌词" };
+        }
+        if (menuId === MENU.copyLyricLine) {
+          const text = currentText();
+          if (!text) return { toast: "当前没有歌词" };
+          return { copyText: text, toast: "已复制当前句" };
+        }
+        return null;
+      }
+
+      return { menus, onMenuClick, onLyricChange, onLineChange, setExpanded, fullText, currentText, lineText, _state: state };
+    }
+
+    module.exports = { createLyricTools };
+
+  });
   // ---- index.js ----
   __define("index.js", function (module, exports, __load) {
     "use strict";
@@ -1784,6 +1881,7 @@
     const { createCommentTools } = __load("./features/comment-tools");
     const { createLyricFallback } = __load("./features/lyric-fallback");
     const { createCoverFallback } = __load("./features/cover-fallback");
+    const { createLyricTools } = __load("./features/lyric-tools");
 
     /** 设置声明：保持 12 项以内，每项说明「对用户意味着什么」，不写实现细节与产品名 */
     function buildSettings() {
@@ -1903,14 +2001,16 @@
       const comments = createCommentTools(context);
       const lyric = createLyricFallback(context);
       const cover = createCoverFallback(context);
+      const lyricTools = createLyricTools(context);
 
-      /** 汇总菜单（顺序即用户看到的顺序）：歌曲动作 → 评论 → 定时关闭 → 浏览器打开 → 最近播放 */
+      /** 汇总菜单（顺序即用户看到的顺序）：歌曲动作 → 评论 → 定时关闭 → 浏览器打开 → 歌词 → 最近播放 */
       function buildMenus() {
         return [].concat(
           menu.menus(),
           comments.menus(),
           sleep.menus(),
           [menu.openMenu()],
+          lyricTools.menus(),
           history.menus(),
         );
       }
@@ -1932,6 +2032,8 @@
         if (res) return res;
         res = await sleep.onMenuClick(menuId);
         if (res) return res;
+        res = await lyricTools.onMenuClick(menuId);
+        if (res) return res;
         res = await history.onMenuClick(menuId);
         if (res) return res;
         return {};
@@ -1948,7 +2050,7 @@
         pendingSnapshots += 1;
         splayer.register({
           sources: buildSources(),
-          events: ["trackChange", "playStateChange"],
+          events: ["trackChange", "lyricChange", "lineChange", "playStateChange"],
           controls: true,
           settings: buildSettings(),
           menus: buildMenus(),
@@ -2009,6 +2111,12 @@
           limiter.onPlayStateChange(data, snapshot);
           fade.onPlayStateChange(data, snapshot);
         });
+        splayer.player.on("lyricChange", function (data) {
+          // 宿主补发快照时 lyricChange 的 lines 为空：不能用它清掉真实歌词
+          if (pendingSnapshots > 0) return;
+          lyricTools.onLyricChange(data);
+        });
+        splayer.player.on("lineChange", function (data) { lyricTools.onLineChange(data); });
 
         splayer.on("menuClick", onMenuClick);
         splayer.on("musicSearch", async function (req) {
@@ -2041,6 +2149,7 @@
         comments: comments,
         lyric: lyric,
         cover: cover,
+        lyricTools: lyricTools,
       };
     }
 

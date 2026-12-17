@@ -14,6 +14,7 @@ const { createTrackMenu } = require("./features/track-menu");
 const { createCommentTools } = require("./features/comment-tools");
 const { createLyricFallback } = require("./features/lyric-fallback");
 const { createCoverFallback } = require("./features/cover-fallback");
+const { createLyricTools } = require("./features/lyric-tools");
 
 /** 设置声明：保持 12 项以内，每项说明「对用户意味着什么」，不写实现细节与产品名 */
 function buildSettings() {
@@ -133,14 +134,16 @@ function createToolkit(ctx) {
   const comments = createCommentTools(context);
   const lyric = createLyricFallback(context);
   const cover = createCoverFallback(context);
+  const lyricTools = createLyricTools(context);
 
-  /** 汇总菜单（顺序即用户看到的顺序）：歌曲动作 → 评论 → 定时关闭 → 浏览器打开 → 最近播放 */
+  /** 汇总菜单（顺序即用户看到的顺序）：歌曲动作 → 评论 → 定时关闭 → 浏览器打开 → 歌词 → 最近播放 */
   function buildMenus() {
     return [].concat(
       menu.menus(),
       comments.menus(),
       sleep.menus(),
       [menu.openMenu()],
+      lyricTools.menus(),
       history.menus(),
     );
   }
@@ -162,6 +165,8 @@ function createToolkit(ctx) {
     if (res) return res;
     res = await sleep.onMenuClick(menuId);
     if (res) return res;
+    res = await lyricTools.onMenuClick(menuId);
+    if (res) return res;
     res = await history.onMenuClick(menuId);
     if (res) return res;
     return {};
@@ -178,7 +183,7 @@ function createToolkit(ctx) {
     pendingSnapshots += 1;
     splayer.register({
       sources: buildSources(),
-      events: ["trackChange", "playStateChange"],
+      events: ["trackChange", "lyricChange", "lineChange", "playStateChange"],
       controls: true,
       settings: buildSettings(),
       menus: buildMenus(),
@@ -239,6 +244,12 @@ function createToolkit(ctx) {
       limiter.onPlayStateChange(data, snapshot);
       fade.onPlayStateChange(data, snapshot);
     });
+    splayer.player.on("lyricChange", function (data) {
+      // 宿主补发快照时 lyricChange 的 lines 为空：不能用它清掉真实歌词
+      if (pendingSnapshots > 0) return;
+      lyricTools.onLyricChange(data);
+    });
+    splayer.player.on("lineChange", function (data) { lyricTools.onLineChange(data); });
 
     splayer.on("menuClick", onMenuClick);
     splayer.on("musicSearch", async function (req) {
@@ -271,6 +282,7 @@ function createToolkit(ctx) {
     comments: comments,
     lyric: lyric,
     cover: cover,
+    lyricTools: lyricTools,
   };
 }
 
