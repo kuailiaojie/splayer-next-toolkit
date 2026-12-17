@@ -1,0 +1,117 @@
+"use strict";
+
+/**
+ * 零依赖构建脚本：把 src/ 下的 CommonJS 模块打包成单文件插件。
+ * 方式：每个模块包成函数放进内置 registry；require(相对路径) 在 registry 内解析。
+ * 产物：dist/splayer-next-toolkit.user.js（顶部是 JSDoc 清单）。
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+
+const ROOT = path.resolve(__dirname, "..");
+const SRC = path.join(ROOT, "src");
+const OUT_DIR = path.join(ROOT, "dist");
+const OUT_FILE = path.join(OUT_DIR, "splayer-next-toolkit.user.js");
+
+const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL } = require(path.join(SRC, "core", "constants.js"));
+
+/** 模块加载顺序（被依赖者在前；registry 其实不依赖顺序，这里只是为了输出可读） */
+const MODULES = [
+  "core/constants.js",
+  "core/clock.js",
+  "core/text.js",
+  "core/track.js",
+  "features/sleep-timer.js",
+  "features/volume-limiter.js",
+  "features/history.js",
+  "features/track-menu.js",
+  "features/lyric-fallback.js",
+  "features/cover-fallback.js",
+  "index.js",
+];
+
+/** 实际用到的权限：network(request)、control(播放控制/状态查询)、ui(菜单/notify) */
+const GRANT = ["network", "control", "ui"];
+
+function manifest() {
+  return [
+    "/**",
+    " * @name SPlayer Next Toolkit",
+    " * @id " + PLUGIN_ID,
+    " * @version " + PLUGIN_VERSION,
+    " * @description 综合增强：睡眠定时、播放历史、歌曲菜单（复制/打开平台页）、歌词与封面补全、音量上限/夜间模式",
+    " * @author kxin",
+    " * @apiLevel " + API_LEVEL,
+    " * @grant " + GRANT.join(" "),
+    " */",
+  ].join("\n");
+}
+
+function collectModules() {
+  return MODULES.map(function (rel) {
+    return { id: rel, code: fs.readFileSync(path.join(SRC, rel), "utf8") };
+  });
+}
+
+function indent(code) {
+  return code
+    .split("\n")
+    .map(function (line) { return (line.length ? "    " + line : line); })
+    .join("\n");
+}
+
+const RUNTIME = `  var __modules = {};
+  var __cache = {};
+  function __define(id, fn) { __modules[id] = fn; }
+  function __resolve(fromId, request) {
+    if (request.charAt(0) !== ".") throw new Error("cannot require bare module: " + request);
+    var base = fromId.split("/").slice(0, -1);
+    request.split("/").forEach(function (seg) {
+      if (seg === "." || seg === "") return;
+      if (seg === "..") base.pop();
+      else base.push(seg);
+    });
+    var id = base.join("/");
+    if (!/\\.js$/.test(id)) id += ".js";
+    return id;
+  }
+  function __require(request) {
+    var id = __resolve(this.__id, request);
+    if (__cache[id]) return __cache[id].exports;
+    var fn = __modules[id];
+    if (!fn) throw new Error("module not found: " + id);
+    var mod = { exports: {}, __id: id };
+    __cache[id] = mod;
+    fn.call(mod, mod, mod.exports, __require.bind(mod));
+    return mod.exports;
+  }`;
+
+function render() {
+  const parts = [];
+  parts.push(manifest());
+  parts.push("");
+  parts.push("\"use strict\";");
+  parts.push("// 本文件由 scripts/build.js 生成，请勿直接编辑；源码在 src/。");
+  parts.push("(function () {");
+  parts.push(RUNTIME);
+  collectModules().forEach(function (m) {
+    parts.push("  // ---- " + m.id + " ----");
+    parts.push("  __define(" + JSON.stringify(m.id) + ", function (module, exports, require) {");
+    parts.push(indent(m.code));
+    parts.push("  });");
+  });
+  parts.push("  var toolkit = __require.call({ __id: \"index.js\" }, \"./index.js\");");
+  parts.push("  toolkit.createToolkit({ splayer: splayer }).start();");
+  parts.push("})();");
+  parts.push("");
+  return parts.join("\n");
+}
+
+function main() {
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const out = render();
+  fs.writeFileSync(OUT_FILE, out, "utf8");
+  console.log("built " + path.relative(ROOT, OUT_FILE) + " (" + Buffer.byteLength(out, "utf8") + " bytes, " + MODULES.length + " modules)");
+}
+
+main();
