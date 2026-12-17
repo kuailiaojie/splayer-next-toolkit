@@ -69,8 +69,8 @@ test("host-sim：菜单点击走宿主权限与注册清单校验；仅切换菜
   const titleRes = await host.invokeMenu(MENU.copyTitleArtists, track);
   assert.equal(titleRes.copyText, track.title + " - " + track.artists[0].name);
   assert.equal(titleRes.toast, "已复制歌名和歌手");
-  const openRes = await host.invokeMenu(MENU.openPlatform, track);
-  assert.equal(openRes.openUrl, "https://music.163.com/song?id=" + track.id);
+  const linkRes = await host.invokeMenu(MENU.copyLink, track);
+  assert.equal(linkRes.copyText, track.title + " - " + track.artists[0].name + "\nhttps://music.163.com/song?id=" + track.id);
   await assert.rejects(() => host.invokeMenu("not-a-menu", track), /menu not registered/);
 
   const before = host._test.calls.register;

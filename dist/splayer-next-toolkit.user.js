@@ -6,7 +6,7 @@
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
- * @changelog v1.1.0：菜单精简：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、最近播放展开；新增切歌音量渐入与歌词复制；设置项压缩到 12 项
+ * @changelog v1.1.0：菜单精简到 8 条：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、歌词复制、最近播放展开；新增切歌音量渐入；设置项压缩到 12 项
  * @apiLevel 5
  * @grant network control ui api
  */
@@ -98,7 +98,6 @@
     const MENU = Object.freeze({
       copyTitleArtists: "copyTitleArtists",
       copyLink: "copyLink",
-      openPlatform: "openPlatform",
       commentCopyHot: "commentCopyHot",
 
       /** 定时关闭 */
@@ -1206,29 +1205,20 @@
     "use strict";
 
     /**
-     * 歌曲菜单动作：「复制歌名 - 歌手」「复制歌曲链接」（歌名 - 歌手 + 平台页面地址，可直接粘贴分享）。
-     * 旧版单独的「复制歌名」「复制歌手」已合并：90% 的复制场景要的就是「歌名 - 歌手」这一条。
+     * 歌曲菜单动作：「复制歌名 - 歌手」「复制歌曲链接」（歌名 - 歌手 + 平台页面地址，可直接粘贴分享或打开）。
+     * 旧版单独的「复制歌名」「复制歌手」已合并：90% 的复制场景要的就是「歌名 - 歌手」这一条；
+     * 「在浏览器中打开」也已砍掉——链接已在「复制歌曲链接」里，想打开的粘贴到浏览器即可。
      * 用到的宿主方法：register.menus(2, ui)、on("menuClick")(2, ui)。
      */
     const { MENU } = __load("../core/constants");
     const { platformUrl, titleArtistsText } = __load("../core/track");
+
     function createTrackMenu(ctx) {
       function menus() {
         return [
           { id: MENU.copyTitleArtists, label: "复制歌名 - 歌手" },
           { id: MENU.copyLink, label: "复制歌曲链接" },
         ];
-      }
-
-      /** 「在浏览器中打开」排在评论 / 定时之后，单独一个方法供入口层按顺序拼接 */
-      function openMenu() {
-        return { id: MENU.openPlatform, label: "在浏览器中打开" };
-      }
-
-      async function onOpen(menuId, track) {
-        if (menuId !== MENU.openPlatform) return null;
-        const url = platformUrl(track);
-        return url ? { openUrl: url } : { toast: "这首歌没有网页版" };
       }
 
       function shareText(track) {
@@ -1249,7 +1239,7 @@
         return null;
       }
 
-      return { menus, openMenu, onOpen, onMenuClick, shareText };
+      return { menus, onMenuClick, shareText };
     }
 
     module.exports = { createTrackMenu };
@@ -1954,7 +1944,7 @@
         {
           key: SETTING.volumeEnabled,
           type: "switch",
-          label: "音量上限",
+          label: "限制最大音量",
           default: false,
           description: "切歌或继续播放时，把超过上限的音量压回上限",
         },
@@ -2003,14 +1993,13 @@
       const cover = createCoverFallback(context);
       const lyricTools = createLyricTools(context);
 
-      /** 汇总菜单（顺序即用户看到的顺序）：歌曲动作 → 评论 → 定时关闭 → 浏览器打开 → 歌词 → 最近播放 */
+      /** 汇总菜单（顺序即用户看到的顺序）：歌曲动作 → 评论 → 歌词 → 定时关闭 → 最近播放 */
       function buildMenus() {
         return [].concat(
           menu.menus(),
           comments.menus(),
-          sleep.menus(),
-          [menu.openMenu()],
           lyricTools.menus(),
+          sleep.menus(),
           history.menus(),
         );
       }
@@ -2026,13 +2015,11 @@
         const track = (req && req.track) || null;
         let res = await menu.onMenuClick(menuId, track);
         if (res) return res;
-        res = await menu.onOpen(menuId, track);
-        if (res) return res;
         res = await comments.onMenuClick(menuId, track);
         if (res) return res;
-        res = await sleep.onMenuClick(menuId);
-        if (res) return res;
         res = await lyricTools.onMenuClick(menuId);
+        if (res) return res;
+        res = await sleep.onMenuClick(menuId);
         if (res) return res;
         res = await history.onMenuClick(menuId);
         if (res) return res;

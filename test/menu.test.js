@@ -40,48 +40,48 @@ test("core/text: 关键词拆分与归一化", () => {
   assert.ok(text.relevance("晴天 (Live)", "周杰伦", "晴天", "周杰伦", true) > text.relevance("夜曲", "周杰伦", "晴天", "周杰伦", true));
 });
 
-test("歌曲菜单：复制歌名-歌手 / 复制歌曲链接 / 在浏览器中打开", async () => {
+test("歌曲菜单：复制歌名-歌手 / 复制歌曲链接（含平台地址）", async () => {
   const host = createFakeHost();
   const tk = createToolkit({ splayer: host, clock: host._test });
   tk.start();
   const t = makeTrack();
   assert.deepEqual(await host._test.clickMenu(MENU.copyTitleArtists, t), { copyText: "晴天 - 周杰伦", toast: "已复制歌名和歌手" });
   assert.deepEqual(await host._test.clickMenu(MENU.copyLink, t), { copyText: "晴天 - 周杰伦\nhttps://music.163.com/song?id=123", toast: "已复制歌曲链接" });
-  assert.deepEqual(await host._test.clickMenu(MENU.openPlatform, t), { openUrl: "https://music.163.com/song?id=123" });
   const local = makeTrack({ source: "local", id: "x" });
   assert.equal((await host._test.clickMenu(MENU.copyLink, local)).toast, "这首歌没有分享链接");
-  assert.equal((await host._test.clickMenu(MENU.openPlatform, local)).toast, "这首歌没有网页版");
+  // 「在浏览器中打开」已砍掉：链接在「复制歌曲链接」里
+  assert.equal(MENU.openPlatform, undefined);
   // 未知菜单返回空对象
   assert.deepEqual(await host._test.clickMenu("nope", t), {});
 });
 
-test("菜单：全开状态 ≤ 9 条，展开后 ≤ 14 条，进行中只留 1 条定时项", async () => {
+test("菜单：全开状态 8 条（固定顺序），全部展开 ≤ 15 条，进行中只留 1 条定时项", async () => {
   const host = createFakeHost();
   const tk = createToolkit({ splayer: host, clock: host._test });
   tk.start();
   let ids = tk.buildMenus().map((m) => m.id);
   assert.deepEqual(ids, [
-    MENU.copyTitleArtists, MENU.copyLink, MENU.commentCopyHot,
+    MENU.copyTitleArtists, MENU.copyLink, MENU.commentCopyHot, MENU.lyricMore,
     MENU.sleepStart, MENU.sleepTrackEnd, MENU.sleepMore,
-    MENU.openPlatform, MENU.lyricMore, MENU.historyMore,
+    MENU.historyMore,
   ]);
-  assert.ok(ids.length <= 9, "收起状态菜单 " + ids.length + " 条");
+  assert.equal(ids.length, 8, "收起状态固定 8 条");
 
   tk.sleep.setExpanded(true);
   ids = tk.buildMenus().map((m) => m.id);
-  assert.ok(ids.length <= 12, "定时展开后 " + ids.length + " 条");
+  assert.ok(ids.length <= 11, "定时展开后 " + ids.length + " 条");
 
   tk.history.setExpanded(true);
   tk.lyricTools.setExpanded(true);
   ids = tk.buildMenus().map((m) => m.id);
-  assert.ok(ids.length <= 16, "全部展开 " + ids.length + " 条");
+  assert.ok(ids.length <= 15, "全部展开 " + ids.length + " 条");
 
   await host._test.clickMenu(MENU.sleepStart);
   tk.history.setExpanded(false);
   tk.lyricTools.setExpanded(false);
   ids = tk.buildMenus().map((m) => m.id);
   assert.equal(ids.filter((id) => id.startsWith("sleep")).length, 1, "进行中只留 1 条定时项");
-  assert.ok(ids.length <= 7, "进行中菜单 " + ids.length + " 条");
+  assert.ok(ids.length <= 6, "进行中菜单 " + ids.length + " 条");
 });
 
 test("歌词工具：缓存宿主 lyricChange，复制整段 / 当前句（带翻译），快照不清空缓存", async () => {
@@ -131,7 +131,10 @@ test("歌词工具：缓存宿主 lyricChange，复制整段 / 当前句（带�
     if (s.description) assert.doesNotMatch(s.description, banned, "description 含技术词：" + s.description);
   }
   assert.ok(settings.some((s) => s.key === SETTING.sleepMinutes && s.label === "默认关闭时长"));
-  assert.ok(settings.some((s) => s.key === SETTING.volumeNightRange && s.default === "23:00-07:00"));
+  assert.ok(settings.some((s) => s.key === SETTING.volumeEnabled && s.label === "限制最大音量"));
+  assert.ok(settings.some((s) => s.key === SETTING.volumeMax && s.label === "音量上限"));
+  assert.equal(settings.filter((s) => s.label === "音量上限").length, 1, "「音量上限」只出现一次");
+  assert.equal(new Set(settings.map((s) => s.label)).size, settings.length, "设置 label 不重复");
   assert.ok(settings.some((s) => s.key === SETTING.fadeInEnabled && !settings.some((x) => x.key === "fadeInMs")));
 });
 

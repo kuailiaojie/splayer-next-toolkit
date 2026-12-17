@@ -46,7 +46,7 @@ function manifest() {
     " * @author kxin",
     " * @homepage https://github.com/kuailiaojie/splayer-next-toolkit",
     " * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js",
-    " * @changelog v1.1.0：菜单精简：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、最近播放展开；新增切歌音量渐入与歌词复制；设置项压缩到 12 项",
+    " * @changelog v1.1.0：菜单精简到 8 条：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、歌词复制、最近播放展开；新增切歌音量渐入；设置项压缩到 12 项",
     " * @apiLevel " + API_LEVEL,
     " * @grant " + GRANT.join(" "),
     " */",

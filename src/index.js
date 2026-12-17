@@ -87,7 +87,7 @@ function buildSettings() {
     {
       key: SETTING.volumeEnabled,
       type: "switch",
-      label: "音量上限",
+      label: "限制最大音量",
       default: false,
       description: "切歌或继续播放时，把超过上限的音量压回上限",
     },
@@ -136,14 +136,13 @@ function createToolkit(ctx) {
   const cover = createCoverFallback(context);
   const lyricTools = createLyricTools(context);
 
-  /** 汇总菜单（顺序即用户看到的顺序）：歌曲动作 → 评论 → 定时关闭 → 浏览器打开 → 歌词 → 最近播放 */
+  /** 汇总菜单（顺序即用户看到的顺序）：歌曲动作 → 评论 → 歌词 → 定时关闭 → 最近播放 */
   function buildMenus() {
     return [].concat(
       menu.menus(),
       comments.menus(),
-      sleep.menus(),
-      [menu.openMenu()],
       lyricTools.menus(),
+      sleep.menus(),
       history.menus(),
     );
   }
@@ -159,13 +158,11 @@ function createToolkit(ctx) {
     const track = (req && req.track) || null;
     let res = await menu.onMenuClick(menuId, track);
     if (res) return res;
-    res = await menu.onOpen(menuId, track);
-    if (res) return res;
     res = await comments.onMenuClick(menuId, track);
     if (res) return res;
-    res = await sleep.onMenuClick(menuId);
-    if (res) return res;
     res = await lyricTools.onMenuClick(menuId);
+    if (res) return res;
+    res = await sleep.onMenuClick(menuId);
     if (res) return res;
     res = await history.onMenuClick(menuId);
     if (res) return res;

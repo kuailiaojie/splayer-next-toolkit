@@ -55,7 +55,6 @@ const PLATFORM_URL = Object.freeze({
 const MENU = Object.freeze({
   copyTitleArtists: "copyTitleArtists",
   copyLink: "copyLink",
-  openPlatform: "openPlatform",
   commentCopyHot: "commentCopyHot",
 
   /** 定时关闭 */
