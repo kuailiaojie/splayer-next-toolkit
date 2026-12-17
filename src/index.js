@@ -77,7 +77,13 @@ function createToolkit(ctx) {
     return {};
   }
 
+  /** 每次调用 register 后，宿主都会向已就绪插件补发一次当前播放快照（trackChange + playStateChange）。
+   *  这里记录待消费的快照数，让事件分发器把对应事件标记为快照，避免误当成真实切歌。 */
+  let pendingSnapshots = 0;
+  let inSnapshot = false;
+
   function registerAll() {
+    pendingSnapshots += 1;
     splayer.register({
       sources: buildSources(),
       events: ["trackChange", "playStateChange"],
@@ -87,11 +93,16 @@ function createToolkit(ctx) {
     });
   }
 
-  /** 设置变化：重新注册菜单（register 的 menus 字段会整体替换），并通知各模块。
-   *  sources 不在这里重注册：文档说明 sources 每次脚本加载只声明一次，
-   *  运行时关闭歌词 / 封面开关由各 handler 自己返回空结果。 */
+  /** 设置变化：只有影响菜单项的设置（menuEnabled）才重新注册 menus。
+   *  - register 的 menus 字段会整体替换，但已就绪插件每次 register 时宿主都会补发一次当前播放快照；
+   *    因此其它设置变化不调用 register，避免多余快照（真实行为见宿主 registry.onRegistered）。
+   *  - sources 不在这里重注册：文档说明 sources 每次脚本加载只声明一次，
+   *    运行时关闭歌词 / 封面开关由各 handler 自己返回空结果。 */
   function onSettingChange(key, value) {
-    splayer.register({ menus: buildMenus() });
+    if (key === SETTING.menuEnabled) {
+      pendingSnapshots += 1;
+      splayer.register({ menus: buildMenus() });
+    }
     switch (key) {
       case SETTING.sleepEnabled: sleep.onSettingChange(value); break;
       case SETTING.historyEnabled: history.onSettingChange(value); break;
@@ -114,14 +125,24 @@ function createToolkit(ctx) {
     });
 
     splayer.player.on("trackChange", function (data) {
-      sleep.onTrackChange(data);
+      let snapshot = false;
+      if (pendingSnapshots > 0 && !inSnapshot) {
+        snapshot = true;
+        inSnapshot = true;
+      }
+      sleep.onTrackChange(data, snapshot);
       limiter.onTrackChange(data);
-      history.onTrackChange(data);
+      history.onTrackChange(data, snapshot);
     });
     splayer.player.on("playStateChange", function (data) {
-      sleep.onPlayStateChange(data);
+      let snapshot = false;
+      if (inSnapshot) {
+        snapshot = true;
+        inSnapshot = false;
+        pendingSnapshots = Math.max(0, pendingSnapshots - 1);
+      }
+      sleep.onPlayStateChange(data, snapshot);
       limiter.onPlayStateChange(data);
-      history.onPlayStateChange(data);
     });
 
     splayer.on("menuClick", onMenuClick);

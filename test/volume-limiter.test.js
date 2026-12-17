@@ -10,6 +10,7 @@ function boot(options) {
   const host = createFakeHost(options);
   const tk = createToolkit({ splayer: host, clock: host._test });
   tk.start();
+  host._test.prime(null, "paused"); // 模拟宿主就绪时补发的初始快照
   return { host, tk, t: host._test };
 }
 

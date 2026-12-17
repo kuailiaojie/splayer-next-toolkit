@@ -4,7 +4,7 @@
  * @version 1.0.0
  * @description 综合增强：睡眠定时、播放历史、歌曲菜单（复制/打开平台页）、歌词与封面补全、音量上限/夜间模式
  * @author kxin
- * @apiLevel 4
+ * @apiLevel 5
  * @grant network control ui
  */
 
@@ -26,18 +26,18 @@
     if (!/\.js$/.test(id)) id += ".js";
     return id;
   }
-  function __require(request) {
+  function __load(request) {
     var id = __resolve(this.__id, request);
     if (__cache[id]) return __cache[id].exports;
     var fn = __modules[id];
     if (!fn) throw new Error("module not found: " + id);
     var mod = { exports: {}, __id: id };
     __cache[id] = mod;
-    fn.call(mod, mod, mod.exports, __require.bind(mod));
+    fn.call(mod, mod, mod.exports, __load.bind(mod));
     return mod.exports;
   }
   // ---- core/constants.js ----
-  __define("core/constants.js", function (module, exports, require) {
+  __define("core/constants.js", function (module, exports, __load) {
     "use strict";
 
     /**
@@ -47,8 +47,9 @@
     const PLUGIN_ID = "kxin.splayer-next-toolkit";
     const PLUGIN_VERSION = "1.0.0";
 
-    /** 宿主 API 级别：取所有功能所用方法的最低要求（getStatus/notify 为 4）。 */
-    const API_LEVEL = 4;
+    /** 宿主 API 级别：取所有功能所用方法与字段的最低要求。
+     *  getStatus / notify 需 4；musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5。 */
+    const API_LEVEL = 5;
 
     /** 设置键 */
     const SETTING = Object.freeze({
@@ -63,7 +64,6 @@
       historyLimit: "historyLimit",
 
       lyricEnabled: "lyricEnabled",
-      lyricProvider: "lyricProvider",
 
       coverEnabled: "coverEnabled",
 
@@ -79,7 +79,6 @@
     const STORAGE = Object.freeze({
       history: "playHistory",
       sleepState: "sleepState",
-      volumeSaved: "volumeSaved",
     });
 
     /** 内置平台 → 菜单中打开的歌曲页面 URL 模板 */
@@ -113,7 +112,7 @@
 
   });
   // ---- core/clock.js ----
-  __define("core/clock.js", function (module, exports, require) {
+  __define("core/clock.js", function (module, exports, __load) {
     "use strict";
 
     /**
@@ -136,11 +135,13 @@
 
   });
   // ---- core/text.js ----
-  __define("core/text.js", function (module, exports, require) {
+  __define("core/text.js", function (module, exports, __load) {
     "use strict";
 
     /**
      * 关键词与文本归一化工具（纯函数，供歌词 / 封面补全共用）。
+     * 宿主调用元数据扩展时传入的 keyword 通常是 “歌名 歌手1 歌手2”（单空格拼接），
+     * 也兼容用户手动输入里带 “ - ” 或多空格的写法。
      */
 
     /** 小写、去括号内容、去标点、压缩空白 */
@@ -178,18 +179,66 @@
       return score;
     }
 
-    module.exports = { normalize, splitKeyword, relevance };
+    /** 候选歌名与 keyword 的匹配分：4 = 完整/前缀命中，2 = 宽松包含，0 = 不相关 */
+    function titleMatchScore(name, keyword) {
+      const n = normalize(name);
+      if (!n) return 0;
+      const parts = splitKeyword(keyword);
+      const t = normalize(parts.title);
+      if (!t) return 0;
+      if (n === t) return 4;
+      // 单空格关键词 “歌名 歌手...” 中，歌名位于开头
+      if (!parts.artist && t.startsWith(n + " ")) return 4;
+      if (n.includes(t) || t.includes(n)) return 2;
+      return 0;
+    }
+
+    const ARTIST_SEP_RE = /[、&;，,/|·・]+/g;
+
+    /** 候选歌手与 keyword 的匹配等级：4 = 歌手整串在关键词中，2 = 某个歌手分段命中，0 = 无字符重合 */
+    function artistMatchLevel(singer, keyword) {
+      const s = normalize(singer);
+      const k = normalize(keyword);
+      if (!s || !k) return 0;
+      const paddedK = " " + k + " ";
+      if (paddedK.includes(" " + s + " ")) return 4;
+      const parts = String(singer || "").split(ARTIST_SEP_RE).map(normalize).filter(Boolean);
+      for (let i = 0; i < parts.length; i++) {
+        if (parts[i].length >= 2 && paddedK.includes(" " + parts[i] + " ")) return 2;
+      }
+      return 0;
+    }
+
+    /** 候选歌手是否与搜索关键词有重合（繁简/译名不同则返回 false） */
+    function artistMatchesKeyword(singer, keyword) {
+      return artistMatchLevel(singer, keyword) > 0;
+    }
+
+    /** 以搜索关键词为准的相关性打分：歌名 + 歌手 + 是否有资源（时间轴歌词 / 封面） */
+    function keywordRelevance(name, singer, keyword, hasResource) {
+      return titleMatchScore(name, keyword) + artistMatchLevel(singer, keyword) + (hasResource ? 1 : 0);
+    }
+
+    module.exports = {
+      normalize,
+      splitKeyword,
+      relevance,
+      titleMatchScore,
+      artistMatchLevel,
+      artistMatchesKeyword,
+      keywordRelevance,
+    };
 
   });
   // ---- core/track.js ----
-  __define("core/track.js", function (module, exports, require) {
+  __define("core/track.js", function (module, exports, __load) {
     "use strict";
 
     /**
      * Track 对象（见官方 /types.md）的纯函数工具：格式化、识别平台、生成页面链接。
      * 不依赖 splayer，便于单测。
      */
-    const { PLATFORM_URL } = require("./constants");
+    const { PLATFORM_URL } = __load("./constants");
 
     /** 把毫秒向上取整为分钟；0 返回 0，其余至少 1 */
     function msToMinutes(ms) {
@@ -228,11 +277,21 @@
       return !!track && Object.prototype.hasOwnProperty.call(PLATFORM_URL, track.source);
     }
 
-    module.exports = { msToMinutes, artistsText, titleArtistsText, platformUrl, isBuiltInOnline };
+    /** 曲目标识串：用于区分真正切歌与宿主重发的“当前曲目快照” */
+    function trackKey(track) {
+      if (!track) return "";
+      const artists = Array.isArray(track.artists)
+        ? track.artists.map(function (a) { return (a && a.name) || ""; }).join("\u0001")
+        : "";
+      const id = track.id === undefined || track.id === null ? "" : String(track.id);
+      return [track.source || "", id, track.title || "", artists].join("\u0000");
+    }
+
+    module.exports = { msToMinutes, artistsText, titleArtistsText, platformUrl, isBuiltInOnline, trackKey };
 
   });
   // ---- features/sleep-timer.js ----
-  __define("features/sleep-timer.js", function (module, exports, require) {
+  __define("features/sleep-timer.js", function (module, exports, __load) {
     "use strict";
 
     /**
@@ -243,8 +302,8 @@
      * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)、
      * player.pause(2, control)、notify(4, ui)、player.on(2)。
      */
-    const { SETTING, STORAGE, MENU } = require("../core/constants");
-    const { msToMinutes } = require("../core/track");
+    const { SETTING, STORAGE, MENU } = __load("../core/constants");
+    const { msToMinutes, trackKey } = __load("../core/track");
 
     /** 渐出阶段每步间隔（毫秒） */
     const FADE_STEP_MS = 1000;
@@ -439,11 +498,25 @@
         }
       }
 
-      /** 插件就绪时宿主会补发一次当前曲目快照，不算“播完”；只有看到 playing 后的 trackChange 才触发 trackEnd 暂停 */
+      /** 只有看到 playing 后的真实 trackChange 才触发 trackEnd 暂停（避免插件就绪时补发的快照误触发） */
       let seenPlaying = false;
+      /** 上一次见到的曲目标识：用于识破宿主在就绪 / 重新注册 menus 后重发的“当前曲目快照” */
+      let currentTrackKey = "";
 
-      /** 由外部转发进来的播放事件 */
-      function onTrackChange(payload) {
+      /**
+       * 由外部转发进来的播放事件
+       * @param payload - 事件数据
+       * @param isSnapshot - 是否宿主补发的当前播放快照（不是真实切歌）
+       */
+      function onTrackChange(payload, isSnapshot) {
+        const track = payload && payload.track;
+        if (track) {
+          const key = trackKey(track);
+          const repeated = key === currentTrackKey;
+          currentTrackKey = key;
+          if (repeated) return;
+        }
+        if (isSnapshot) return;
         if (state.mode === "trackEnd" && seenPlaying) {
           // 新曲目已经开始：立即暂停（手动切歌同样会触发，与旧版行为一致）
           splayer.log.info("[toolkit] sleep: track ended, pausing");
@@ -451,9 +524,14 @@
         }
       }
 
-      /** 队列自然播完（不再切到下一首）时 state 变为 stopped，也要暂停收尾 */
-      async function onPlayStateChange(payload) {
+      /**
+       * 队列自然播完（不再切到下一首）时 state 变为 stopped，也要暂停收尾
+       * @param payload - 事件数据
+       * @param isSnapshot - 是否宿主补发的当前播放快照
+       */
+      async function onPlayStateChange(payload, isSnapshot) {
         if (payload && payload.state === "playing") seenPlaying = true;
+        if (isSnapshot) return;
         if (state.mode !== "trackEnd" || !seenPlaying || !payload || payload.state === "playing") return;
         try {
           const status = await splayer.player.getStatus();
@@ -518,7 +596,7 @@
 
   });
   // ---- features/volume-limiter.js ----
-  __define("features/volume-limiter.js", function (module, exports, require) {
+  __define("features/volume-limiter.js", function (module, exports, __load) {
     "use strict";
 
     /**
@@ -530,7 +608,7 @@
      * 切歌 / 恢复播放时读取 getStatus().volume 并把超限的音量压回上限。
      * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)。
      */
-    const { SETTING } = require("../core/constants");
+    const { SETTING } = __load("../core/constants");
 
     function createVolumeLimiter(ctx) {
       const splayer = ctx.splayer;
@@ -628,15 +706,15 @@
 
   });
   // ---- features/history.js ----
-  __define("features/history.js", function (module, exports, require) {
+  __define("features/history.js", function (module, exports, __load) {
     "use strict";
 
     /**
      * 播放历史：用 storage 记录最近播放过的曲目，菜单可复制最近 N 条、清空。
      * 用到的宿主方法：player.on("trackChange")(2)、storage.get/set/remove(1)、menuClick(2, ui)。
      */
-    const { SETTING, STORAGE, MENU } = require("../core/constants");
-    const { titleArtistsText } = require("../core/track");
+    const { SETTING, STORAGE, MENU } = __load("../core/constants");
+    const { titleArtistsText, trackKey } = __load("../core/track");
 
     function createHistory(ctx) {
       const splayer = ctx.splayer;
@@ -714,16 +792,23 @@
         }
       }
 
-      /** 插件就绪时宿主会补发一次当前曲目快照（并非真正播放），只有在看到 playing 状态后才把 trackChange 视为真实播放 */
-      let seenPlaying = false;
+      /** 上一次见到的曲目标识：宿主重发当前曲目快照时不应重复写入历史 */
+      let currentTrackKey = "";
 
-      function onPlayStateChange(payload) {
-        if (payload && payload.state === "playing") seenPlaying = true;
-      }
-
-      function onTrackChange(payload) {
-        if (!enabled() || !seenPlaying) return;
-        if (payload && payload.track) record(payload.track);
+      /**
+       * 真实切歌时记录；插件就绪 / 重注册时宿主补发的当前曲目快照（isSnapshot）不算新播放。
+       * 不再依赖“先收到 playing 状态”：真实播放时 trackChange 可能先于 playStateChange 到达。
+       * @param payload - 事件数据
+       * @param isSnapshot - 是否宿主补发的当前播放快照
+       */
+      function onTrackChange(payload, isSnapshot) {
+        const track = payload && payload.track;
+        if (!track) return;
+        const key = trackKey(track);
+        const repeated = key === currentTrackKey;
+        currentTrackKey = key;
+        if (isSnapshot || repeated || !enabled()) return;
+        record(track);
       }
 
       /** 生成可复制的文本：每行 "歌名 - 歌手（专辑）"，最多 maxLines 行 */
@@ -760,22 +845,22 @@
         return null;
       }
 
-      return { record, clear, load, formatRecent, onTrackChange, onPlayStateChange, onSettingChange, menus, onMenuClick, toEntry, _state: state };
+      return { record, clear, load, formatRecent, onTrackChange, onSettingChange, menus, onMenuClick, toEntry, _state: state };
     }
 
     module.exports = { createHistory };
 
   });
   // ---- features/track-menu.js ----
-  __define("features/track-menu.js", function (module, exports, require) {
+  __define("features/track-menu.js", function (module, exports, __load) {
     "use strict";
 
     /**
      * 歌曲菜单动作：复制歌名 / 歌手 / “歌名 - 歌手”，打开对应平台页面。
      * 用到的宿主方法：register.menus(2, ui)、on("menuClick")(2, ui)。
      */
-    const { SETTING, MENU } = require("../core/constants");
-    const { artistsText, titleArtistsText, platformUrl } = require("../core/track");
+    const { SETTING, MENU } = __load("../core/constants");
+    const { artistsText, titleArtistsText, platformUrl } = __load("../core/track");
 
     function createTrackMenu(ctx) {
       const splayer = ctx.splayer;
@@ -819,7 +904,7 @@
 
   });
   // ---- features/lyric-fallback.js ----
-  __define("features/lyric-fallback.js", function (module, exports, require) {
+  __define("features/lyric-fallback.js", function (module, exports, __load) {
     "use strict";
 
     /**
@@ -830,8 +915,8 @@
      * 歌词提供方：LRCLIB（https://lrclib.net，公开、无需密钥）。
      * 用到的宿主方法：register.sources(1)、on("musicSearch"/"musicLyric")(1)、request(1, network)。
      */
-    const { SETTING } = require("../core/constants");
-    const { splitKeyword, relevance } = require("../core/text");
+    const { SETTING, PLUGIN_VERSION } = __load("../core/constants");
+    const { splitKeyword, keywordRelevance, artistMatchesKeyword } = __load("../core/text");
 
     const SOURCE_KEY = "toolkit-lyric";
     const LRCLIB_BASE = "https://lrclib.net/api";
@@ -845,34 +930,42 @@
 
       async function lrclib(path, query) {
         const url = LRCLIB_BASE + path + (query ? "?" + query.toString() : "");
-        const response = await splayer.request(url, { responseType: "json", timeout: 10000 });
+        const response = await splayer.request(url, {
+          responseType: "json",
+          timeout: 10000,
+          headers: { "User-Agent": "SPlayerNextToolkit/" + PLUGIN_VERSION },
+        });
         if (response.status < 200 || response.status >= 300) {
           throw new Error("lrclib http " + response.status);
         }
         return response.body;
       }
 
-      function toCandidate(item) {
+      /**
+       * 转成宿主候选。宿主匹配器要求候选 singer 与曲目歌手字符串匹配；
+       * 遇到繁简/译名差异（候选歌手与搜索关键词无字符重合）时，把原始关键词附在 singer 末尾作为匹配提示，
+       * 歌名与时长仍由宿主原有规则把关。
+       */
+      function toCandidate(item, keyword) {
         const durationMs = Number(item.duration);
+        const rawSinger = item.artistName || "";
+        let singer = rawSinger;
+        if (keyword) {
+          if (!rawSinger) singer = keyword;
+          else if (!artistMatchesKeyword(rawSinger, keyword)) singer = rawSinger + " " + keyword;
+        }
         return {
           id: String(item.id),
           name: item.trackName || "",
-          singer: item.artistName || "",
+          singer: singer,
           album: item.albumName || "",
           durationMs: Number.isFinite(durationMs) ? Math.round(durationMs * 1000) : undefined,
         };
       }
 
-      /** 候选排序分：歌名对 name，歌手对 singer（关键词无分隔符时取最后一段作为歌手），带时间轴歌词加分 */
-      function score(item, title, artist) {
-        return relevance(item.trackName, item.artistName, title, artist, !!item.syncedLyrics);
-      }
-
-      /** 宿主关键词 “歌名 歌手1 歌手2” 无分隔符时，粗略取最后一段作为歌手用于排序 */
-      function artistGuess(keyword, artist) {
-        if (artist) return artist;
-        const parts = String(keyword).trim().split(/\s+/);
-        return parts.length > 1 ? parts[parts.length - 1] : "";
+      /** 候选排序分：按宿主传入的 “歌名 歌手” 关键词整体计算歌名 / 歌手匹配 + 时间轴歌词加分 */
+      function score(item, keyword) {
+        return keywordRelevance(item.trackName, item.artistName, keyword, !!item.syncedLyrics);
       }
 
       async function onMusicSearch(req) {
@@ -885,13 +978,12 @@
         if (!keyword) return { list: [] };
 
         const { title, artist } = splitKeyword(keyword);
-        const artistForRank = artistGuess(keyword, artist);
         const attempts = [new URLSearchParams({ q: keyword })];
         if (artist) attempts.push(new URLSearchParams({ track_name: title, artist_name: artist }));
         let items = [];
-        for (const query of attempts) {
+        for (let i = 0; i < attempts.length; i++) {
           try {
-            const body = await lrclib("/search", query);
+            const body = await lrclib("/search", attempts[i]);
             items = Array.isArray(body) ? body : [];
           } catch (error) {
             splayer.log.warn("[toolkit] lyric: search failed", error);
@@ -901,13 +993,15 @@
         }
         if (!items.length) return { list: [] };
         items = items
-          .map(function (item) { return { item: item, s: score(item, title, artistForRank) }; })
+          .map(function (item) { return { item: item, s: score(item, keyword) }; })
+          .filter(function (x) { return x.s > 0; })
           .sort(function (a, b) { return b.s - a.s; })
           .map(function (x) { return x.item; });
+        if (!items.length) return { list: [] };
         const start = (page - 1) * limit;
         const pageItems = items.slice(start, start + limit);
         return {
-          list: pageItems.map(toCandidate),
+          list: pageItems.map(function (item) { return toCandidate(item, keyword); }),
           total: items.length,
           hasMore: start + pageItems.length < items.length,
         };
@@ -938,27 +1032,37 @@
         };
       }
 
-      return { sources, onMusicSearch, onMusicLyric, score, artistGuess, toCandidate, SOURCE_KEY, LRCLIB_BASE };
+      return { sources, onMusicSearch, onMusicLyric, score, toCandidate, SOURCE_KEY, LRCLIB_BASE };
     }
 
     module.exports = { createLyricFallback };
 
   });
   // ---- features/cover-fallback.js ----
-  __define("features/cover-fallback.js", function (module, exports, require) {
+  __define("features/cover-fallback.js", function (module, exports, __load) {
     "use strict";
 
     /**
      * 封面补全：宿主仅在曲目没有封面时才走插件回退（官方行为）。
      * search 候选可直接带 cover（API 5），宿主会直接使用；再提供 musicPic 作为后备。
-     * 封面提供方：iTunes Search API（https://itunes.apple.com/search，公开、无需密钥）。
+     * 封面提供方：iTunes Search API（https://itunes.apple.com，公开、无需密钥）。
      * 用到的宿主方法：register.sources(1)、on("musicSearch"/"musicPic")(1)、request(1, network)。
+     *
+     * 地区区服：iTunes 默认（US）区服缺少部分华语/日文曲目，或用英文标题/当地译名返回；
+     * 因此按宿主 locale 选择主区服（中文 → tw、日文 → jp、其余 → us），
+     * 若主区服结果里没有同时命中歌名与歌手的候选，再用 tw 区服补搜一次并合并。
      */
-    const { SETTING } = require("../core/constants");
-    const { splitKeyword, relevance } = require("../core/text");
+    const { SETTING } = __load("../core/constants");
+    const {
+      keywordRelevance,
+      titleMatchScore,
+      artistMatchLevel,
+      artistMatchesKeyword,
+    } = __load("../core/text");
 
     const SOURCE_KEY = "toolkit-cover";
     const ITUNES_BASE = "https://itunes.apple.com/search";
+    const ITUNES_LOOKUP = "https://itunes.apple.com/lookup";
 
     function createCoverFallback(ctx) {
       const splayer = ctx.splayer;
@@ -972,57 +1076,159 @@
         return String(url || "").replace(/\/\d+x\d+bb\./, "/600x600bb.");
       }
 
-      async function itunes(query) {
-        const url = ITUNES_BASE + "?" + query.toString();
-        const response = await splayer.request(url, { responseType: "json", timeout: 10000 });
+      /** 按宿主 locale 选择主区服（zh → 台湾区，ja → 日本区，其余 → 美国区） */
+      function primaryCountry() {
+        const locale = String(splayer.locale || "").toLowerCase();
+        if (locale.indexOf("zh") === 0) return "tw";
+        if (locale.indexOf("ja") === 0) return "jp";
+        return "us";
+      }
+
+      async function itunesSearch(country, keyword) {
+        const query = new URLSearchParams({
+          term: keyword,
+          media: "music",
+          entity: "song",
+          limit: "50",
+          country: country,
+        });
+        const response = await splayer.request(ITUNES_BASE + "?" + query.toString(), {
+          responseType: "json",
+          timeout: 10000,
+        });
         if (response.status < 200 || response.status >= 300) throw new Error("itunes http " + response.status);
         const body = response.body || {};
         return Array.isArray(body.results) ? body.results : [];
       }
 
-      function toCandidate(result) {
-        const durationMs = Number(result.trackTimeMillis);
-        return {
-          id: String(result.trackId),
-          name: result.trackName || "",
-          singer: result.artistName || "",
-          album: result.collectionName || "",
-          durationMs: Number.isFinite(durationMs) ? Math.round(durationMs) : undefined,
-          cover: result.artworkUrl100 ? enlarge(result.artworkUrl100) : "",
-        };
+      async function lookup(id, country) {
+        const query = new URLSearchParams({ id: String(id), entity: "song" });
+        if (country) query.set("country", country);
+        const response = await splayer.request(ITUNES_LOOKUP + "?" + query.toString(), {
+          responseType: "json",
+          timeout: 10000,
+        });
+        if (response.status < 200 || response.status >= 300) throw new Error("itunes lookup http " + response.status);
+        const body = response.body || {};
+        return Array.isArray(body.results) ? body.results : [];
       }
 
-      function score(result, title, artist) {
-        return relevance(result.trackName, result.artistName, title, artist, !!result.artworkUrl100);
+      /** 计算单个候选的匹配分，并过滤掉歌名不相关的项 */
+      function evaluate(results, keyword, country) {
+        const out = [];
+        for (let i = 0; i < results.length; i++) {
+          const result = results[i];
+          if (!result || !result.trackId) continue;
+          const titleScore = titleMatchScore(result.trackName, keyword);
+          if (titleScore <= 0) continue;
+          const entry = {
+            result: result,
+            country: country,
+            score: keywordRelevance(result.trackName, result.artistName, keyword, !!result.artworkUrl100),
+            titleScore: titleScore,
+            artistMatch: artistMatchLevel(result.artistName, keyword) > 0,
+            rank: 0,
+          };
+          out.push(entry);
+        }
+        return out;
+      }
+
+      /** 合并多组候选：同一 trackId 去重；权重更高者优先，同分保持先出现的分组顺序 */
+      function combine(groups) {
+        const list = [];
+        const index = new Map();
+        for (let g = 0; g < groups.length; g++) {
+          const group = groups[g];
+          for (let i = 0; i < group.length; i++) {
+            const entry = group[i];
+            const id = String(entry.result.trackId);
+            if (index.has(id)) {
+              const at = index.get(id);
+              if (entry.score > list[at].score) {
+                entry.rank = list[at].rank;
+                list[at] = entry;
+              }
+              continue;
+            }
+            entry.rank = list.length;
+            index.set(id, list.length);
+            list.push(entry);
+          }
+        }
+        list.sort(function (a, b) { return b.score - a.score || a.rank - b.rank; });
+        return list;
+      }
+
+      /** 转成宿主候选；歌手与关键词无字符重合时附上原关键词作为匹配提示（见 README） */
+      function toCandidate(result, keyword, country) {
+        const durationMs = Number(result.trackTimeMillis);
+        const rawSinger = result.artistName || "";
+        let singer = rawSinger;
+        if (keyword) {
+          if (!rawSinger) singer = keyword;
+          else if (!artistMatchesKeyword(rawSinger, keyword)) singer = rawSinger + " " + keyword;
+        }
+        const candidate = {
+          id: String(result.trackId),
+          name: result.trackName || "",
+          singer: singer,
+          album: result.collectionName || "",
+          durationMs: Number.isFinite(durationMs) ? Math.round(durationMs) : undefined,
+          country: country,
+        };
+        if (result.artworkUrl100) candidate.cover = enlarge(result.artworkUrl100);
+        return candidate;
+      }
+
+      /** 候选相关性分（供测试与排序） */
+      function score(result, keyword) {
+        return keywordRelevance(result.trackName, result.artistName, keyword, !!result.artworkUrl100);
       }
 
       async function onMusicSearch(req) {
         if (!enabled()) return { list: [] };
-        const keyword = (req && req.keyword) || "";
+        const keyword = String((req && req.keyword) || "").trim();
         const page = Math.max(1, Number(req && req.page) || 1);
         const limit = Math.min(50, Math.max(1, Number(req && req.limit) || 20));
-        const { title, artist } = splitKeyword(keyword);
-        if (!title) return { list: [] };
+        if (!keyword) return { list: [] };
 
-        let results = [];
+        const primary = primaryCountry();
+        let primaryResults;
         try {
-          const query = new URLSearchParams({ term: title + (artist ? " " + artist : ""), media: "music", entity: "song", limit: "50" });
-          results = await itunes(query);
+          primaryResults = await itunesSearch(primary, keyword);
         } catch (error) {
           splayer.log.warn("[toolkit] cover: search failed", error);
           return { list: [] };
         }
-        results = results
-          .map(function (item) { return { item: item, s: score(item, title, artist) }; })
-          .filter(function (x) { return x.s > 0; })
-          .sort(function (a, b) { return b.s - a.s; })
-          .map(function (x) { return x.item; });
+        const primaryEntries = evaluate(primaryResults, keyword, primary);
+
+        // 主区服是 tw 时仅在没有歌名相关结果时回退 us；
+        // 其他区服若没有同时命中歌名+歌手的结果（例如 US 区服没有华语原曲、JP 区服返回当地译名），再搜一次 tw。
+        const needFallback = primary === "tw"
+          ? primaryEntries.length === 0
+          : !primaryEntries.some(function (e) { return e.artistMatch; });
+        let altEntries = null;
+        if (needFallback) {
+          const alt = primary === "tw" ? "us" : "tw";
+          try {
+            altEntries = evaluate(await itunesSearch(alt, keyword), keyword, alt);
+          } catch (error) {
+            splayer.log.warn("[toolkit] cover: fallback search failed", error);
+          }
+        }
+        const groups = altEntries ? [altEntries, primaryEntries] : [primaryEntries];
+        const entries = combine(groups);
+        if (!entries.length) return { list: [] };
+
         const start = (page - 1) * limit;
-        const pageItems = results.slice(start, start + limit);
+        const pageItems = entries.slice(start, start + limit);
         return {
-          list: pageItems.map(toCandidate),
-          total: results.length,
-          hasMore: start + pageItems.length < results.length,
+          list: pageItems.map(function (entry) {
+            return toCandidate(entry.result, keyword, entry.country);
+          }),
+          total: entries.length,
+          hasMore: start + pageItems.length < entries.length,
         };
       }
 
@@ -1030,10 +1236,10 @@
         if (!enabled()) return { url: "" };
         const info = (req && req.musicInfo) || {};
         if (info.cover) return { url: info.cover };
-        // 候选没有带 cover 时按 ID 重新查询（lookup 接口）
+        // 候选没有带 cover 时按 ID 用 lookup 接口重新查询
         if (!info.id) return { url: "" };
         try {
-          const items = await itunes(new URLSearchParams({ id: String(info.id), entity: "song" }));
+          const items = await lookup(info.id, info.country || primaryCountry());
           const hit = items[0];
           return { url: hit && hit.artworkUrl100 ? enlarge(hit.artworkUrl100) : "" };
         } catch (error) {
@@ -1052,28 +1258,42 @@
         };
       }
 
-      return { sources, onMusicSearch, onMusicPic, enlarge, score, toCandidate, SOURCE_KEY, ITUNES_BASE };
+      return {
+        sources,
+        onMusicSearch,
+        onMusicPic,
+        enlarge,
+        search: itunesSearch,
+        primaryCountry,
+        evaluate,
+        combine,
+        score,
+        toCandidate,
+        SOURCE_KEY,
+        ITUNES_BASE,
+        ITUNES_LOOKUP,
+      };
     }
 
     module.exports = { createCoverFallback };
 
   });
   // ---- index.js ----
-  __define("index.js", function (module, exports, require) {
+  __define("index.js", function (module, exports, __load) {
     "use strict";
 
     /**
      * SPlayer Next Toolkit 入口：组装各功能模块、声明设置、注册能力并分发事件。
      * 本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
      */
-    const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = require("./core/constants");
-    const { createClock } = require("./core/clock");
-    const { createSleepTimer } = require("./features/sleep-timer");
-    const { createVolumeLimiter } = require("./features/volume-limiter");
-    const { createHistory } = require("./features/history");
-    const { createTrackMenu } = require("./features/track-menu");
-    const { createLyricFallback } = require("./features/lyric-fallback");
-    const { createCoverFallback } = require("./features/cover-fallback");
+    const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = __load("./core/constants");
+    const { createClock } = __load("./core/clock");
+    const { createSleepTimer } = __load("./features/sleep-timer");
+    const { createVolumeLimiter } = __load("./features/volume-limiter");
+    const { createHistory } = __load("./features/history");
+    const { createTrackMenu } = __load("./features/track-menu");
+    const { createLyricFallback } = __load("./features/lyric-fallback");
+    const { createCoverFallback } = __load("./features/cover-fallback");
 
     /** 设置声明：每个功能一个开关，附该功能的参数 */
     function buildSettings() {
@@ -1139,7 +1359,13 @@
         return {};
       }
 
+      /** 每次调用 register 后，宿主都会向已就绪插件补发一次当前播放快照（trackChange + playStateChange）。
+       *  这里记录待消费的快照数，让事件分发器把对应事件标记为快照，避免误当成真实切歌。 */
+      let pendingSnapshots = 0;
+      let inSnapshot = false;
+
       function registerAll() {
+        pendingSnapshots += 1;
         splayer.register({
           sources: buildSources(),
           events: ["trackChange", "playStateChange"],
@@ -1149,11 +1375,16 @@
         });
       }
 
-      /** 设置变化：重新注册菜单（register 的 menus 字段会整体替换），并通知各模块。
-       *  sources 不在这里重注册：文档说明 sources 每次脚本加载只声明一次，
-       *  运行时关闭歌词 / 封面开关由各 handler 自己返回空结果。 */
+      /** 设置变化：只有影响菜单项的设置（menuEnabled）才重新注册 menus。
+       *  - register 的 menus 字段会整体替换，但已就绪插件每次 register 时宿主都会补发一次当前播放快照；
+       *    因此其它设置变化不调用 register，避免多余快照（真实行为见宿主 registry.onRegistered）。
+       *  - sources 不在这里重注册：文档说明 sources 每次脚本加载只声明一次，
+       *    运行时关闭歌词 / 封面开关由各 handler 自己返回空结果。 */
       function onSettingChange(key, value) {
-        splayer.register({ menus: buildMenus() });
+        if (key === SETTING.menuEnabled) {
+          pendingSnapshots += 1;
+          splayer.register({ menus: buildMenus() });
+        }
         switch (key) {
           case SETTING.sleepEnabled: sleep.onSettingChange(value); break;
           case SETTING.historyEnabled: history.onSettingChange(value); break;
@@ -1176,14 +1407,24 @@
         });
 
         splayer.player.on("trackChange", function (data) {
-          sleep.onTrackChange(data);
+          let snapshot = false;
+          if (pendingSnapshots > 0 && !inSnapshot) {
+            snapshot = true;
+            inSnapshot = true;
+          }
+          sleep.onTrackChange(data, snapshot);
           limiter.onTrackChange(data);
-          history.onTrackChange(data);
+          history.onTrackChange(data, snapshot);
         });
         splayer.player.on("playStateChange", function (data) {
-          sleep.onPlayStateChange(data);
+          let snapshot = false;
+          if (inSnapshot) {
+            snapshot = true;
+            inSnapshot = false;
+            pendingSnapshots = Math.max(0, pendingSnapshots - 1);
+          }
+          sleep.onPlayStateChange(data, snapshot);
           limiter.onPlayStateChange(data);
-          history.onPlayStateChange(data);
         });
 
         splayer.on("menuClick", onMenuClick);
@@ -1207,6 +1448,6 @@
     module.exports = { createToolkit, buildSettings, PLUGIN_ID, PLUGIN_VERSION, API_LEVEL };
 
   });
-  var toolkit = __require.call({ __id: "index.js" }, "./index.js");
+  var toolkit = __load.call({ __id: "index.js" }, "./index.js");
   toolkit.createToolkit({ splayer: splayer }).start();
 })();

@@ -5,7 +5,7 @@
  * 用到的宿主方法：player.on("trackChange")(2)、storage.get/set/remove(1)、menuClick(2, ui)。
  */
 const { SETTING, STORAGE, MENU } = require("../core/constants");
-const { titleArtistsText } = require("../core/track");
+const { titleArtistsText, trackKey } = require("../core/track");
 
 function createHistory(ctx) {
   const splayer = ctx.splayer;
@@ -83,16 +83,23 @@ function createHistory(ctx) {
     }
   }
 
-  /** 插件就绪时宿主会补发一次当前曲目快照（并非真正播放），只有在看到 playing 状态后才把 trackChange 视为真实播放 */
-  let seenPlaying = false;
+  /** 上一次见到的曲目标识：宿主重发当前曲目快照时不应重复写入历史 */
+  let currentTrackKey = "";
 
-  function onPlayStateChange(payload) {
-    if (payload && payload.state === "playing") seenPlaying = true;
-  }
-
-  function onTrackChange(payload) {
-    if (!enabled() || !seenPlaying) return;
-    if (payload && payload.track) record(payload.track);
+  /**
+   * 真实切歌时记录；插件就绪 / 重注册时宿主补发的当前曲目快照（isSnapshot）不算新播放。
+   * 不再依赖“先收到 playing 状态”：真实播放时 trackChange 可能先于 playStateChange 到达。
+   * @param payload - 事件数据
+   * @param isSnapshot - 是否宿主补发的当前播放快照
+   */
+  function onTrackChange(payload, isSnapshot) {
+    const track = payload && payload.track;
+    if (!track) return;
+    const key = trackKey(track);
+    const repeated = key === currentTrackKey;
+    currentTrackKey = key;
+    if (isSnapshot || repeated || !enabled()) return;
+    record(track);
   }
 
   /** 生成可复制的文本：每行 "歌名 - 歌手（专辑）"，最多 maxLines 行 */
@@ -129,7 +136,7 @@ function createHistory(ctx) {
     return null;
   }
 
-  return { record, clear, load, formatRecent, onTrackChange, onPlayStateChange, onSettingChange, menus, onMenuClick, toEntry, _state: state };
+  return { record, clear, load, formatRecent, onTrackChange, onSettingChange, menus, onMenuClick, toEntry, _state: state };
 }
 
 module.exports = { createHistory };

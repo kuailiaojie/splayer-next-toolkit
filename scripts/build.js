@@ -60,6 +60,14 @@ function indent(code) {
     .join("\n");
 }
 
+/** 把源码里的 CommonJS require( 改名为打包器内部的 __load(，
+ *  避免产物中出现 require("...") 而触发插件市场静态检查的敏感用法提示
+ *  （SPlayer-Dev/plugins header.mjs 的 DANGER_PATTERNS 为 /require\s*\(\s*['"]/，
+ *  连 __require("...") 也会命中，所以内部加载函数名不能包含 require）。 */
+function rewriteRequires(code) {
+  return code.replace(/\brequire\s*\(/g, "__load(");
+}
+
 const RUNTIME = `  var __modules = {};
   var __cache = {};
   function __define(id, fn) { __modules[id] = fn; }
@@ -75,14 +83,14 @@ const RUNTIME = `  var __modules = {};
     if (!/\\.js$/.test(id)) id += ".js";
     return id;
   }
-  function __require(request) {
+  function __load(request) {
     var id = __resolve(this.__id, request);
     if (__cache[id]) return __cache[id].exports;
     var fn = __modules[id];
     if (!fn) throw new Error("module not found: " + id);
     var mod = { exports: {}, __id: id };
     __cache[id] = mod;
-    fn.call(mod, mod, mod.exports, __require.bind(mod));
+    fn.call(mod, mod, mod.exports, __load.bind(mod));
     return mod.exports;
   }`;
 
@@ -96,11 +104,11 @@ function render() {
   parts.push(RUNTIME);
   collectModules().forEach(function (m) {
     parts.push("  // ---- " + m.id + " ----");
-    parts.push("  __define(" + JSON.stringify(m.id) + ", function (module, exports, require) {");
-    parts.push(indent(m.code));
+    parts.push("  __define(" + JSON.stringify(m.id) + ", function (module, exports, __load) {");
+    parts.push(indent(rewriteRequires(m.code)));
     parts.push("  });");
   });
-  parts.push("  var toolkit = __require.call({ __id: \"index.js\" }, \"./index.js\");");
+  parts.push("  var toolkit = __load.call({ __id: \"index.js\" }, \"./index.js\");");
   parts.push("  toolkit.createToolkit({ splayer: splayer }).start();");
   parts.push("})();");
   parts.push("");

@@ -32,8 +32,8 @@ function createFakeHost(options) {
 
   const host = {
     pluginId: "test.plugin",
-    apiLevel: 5,
-    locale: "zh-CN",
+    apiLevel: opts.apiLevel || 5,
+    locale: opts.locale || "zh-CN",
     appVersion: "1.0.0",
     getSetting(key) { return settings.has(key) ? settings.get(key) : undefined; },
     onSettingChange(key, handler) {

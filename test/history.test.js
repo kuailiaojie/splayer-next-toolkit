@@ -10,6 +10,7 @@ function boot(options) {
   const host = createFakeHost(options);
   const tk = createToolkit({ splayer: host, clock: host._test });
   tk.start();
+  host._test.prime(null, "paused"); // 模拟宿主就绪时补发的初始快照
   return { host, tk, t: host._test };
 }
 
@@ -63,17 +64,37 @@ test("播放历史：关闭开关后不再记录", async () => {
   assert.equal(await host.storage.get(STORAGE.history), null);
 });
 
-test("播放历史：插件就绪时的初始快照不算播放，看到 playing 后的切歌才记录", async () => {
-  const { host, t } = boot();
-  t.prime(); // 模拟宿主 primePlugin：trackChange + playStateChange(paused)
+test("播放历史：插件就绪时的初始快照不算播放，之后的真实切歌才记录", async () => {
+  const host = createFakeHost();
+  const tk = createToolkit({ splayer: host, clock: host._test });
+  tk.start();
+  host._test.prime(makeTrack({ id: "current", title: "当前曲目" }), "playing");
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(await host.storage.get(STORAGE.history), null, "初始快照不应记录");
-  t.prime(makeTrack({ id: "paused-then" }), "playing");
+  // 真实播放时 trackChange 可能先于 playStateChange 到达：首个真实切歌仍应记录
+  host._test.emitPlayer("trackChange", { track: makeTrack({ id: "first", title: "首曲" }) });
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(await host.storage.get(STORAGE.history), null, "playing 状态的快照本身仍不记录");
-  await t.playTrack(makeTrack({ id: "real", title: "R" }));
-  const list = await host.storage.get(STORAGE.history);
-  assert.deepEqual(list.map((e) => e.id), ["real"], "之后的真实切歌才记录");
+  assert.deepEqual((await host.storage.get(STORAGE.history)).map((e) => e.id), ["first"]);
+  host._test.emitPlayer("trackChange", { track: makeTrack({ id: "second", title: "次曲" }) });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual((await host.storage.get(STORAGE.history)).map((e) => e.id), ["second", "first"]);
+});
+
+test("播放历史：切菜单开关触发重新注册后宿主补发的快照不重复记录", async () => {
+  const { host, t } = boot();
+  await t.playTrack(makeTrack({ id: "1", title: "A" }));
+  const stored = await host.storage.get(STORAGE.history);
+  assert.equal(stored.length, 1);
+  const firstTs = stored[0].playedAt;
+  host._test.changeSetting(SETTING.menuEnabled, false);
+  t.prime(makeTrack({ id: "1", title: "A" }), "playing"); // 重新注册后的当前曲目快照
+  await new Promise((r) => setTimeout(r, 0));
+  const after = await host.storage.get(STORAGE.history);
+  assert.equal(after.length, 1);
+  assert.equal(after[0].playedAt, firstTs, "快照不应刷新播放时间");
+  // 快照之后真正的切歌仍会记录
+  await t.playTrack(makeTrack({ id: "2", title: "B" }));
+  assert.deepEqual((await host.storage.get(STORAGE.history)).map((e) => e.id), ["2", "1"]);
 });
 
 test("播放历史：无 track 的 trackChange 被忽略", async () => {

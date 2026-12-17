@@ -43,4 +43,14 @@ function isBuiltInOnline(track) {
   return !!track && Object.prototype.hasOwnProperty.call(PLATFORM_URL, track.source);
 }
 
-module.exports = { msToMinutes, artistsText, titleArtistsText, platformUrl, isBuiltInOnline };
+/** 曲目标识串：用于区分真正切歌与宿主重发的“当前曲目快照” */
+function trackKey(track) {
+  if (!track) return "";
+  const artists = Array.isArray(track.artists)
+    ? track.artists.map(function (a) { return (a && a.name) || ""; }).join("\u0001")
+    : "";
+  const id = track.id === undefined || track.id === null ? "" : String(track.id);
+  return [track.source || "", id, track.title || "", artists].join("\u0000");
+}
+
+module.exports = { msToMinutes, artistsText, titleArtistsText, platformUrl, isBuiltInOnline, trackKey };

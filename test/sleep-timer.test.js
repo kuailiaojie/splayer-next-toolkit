@@ -10,6 +10,7 @@ function boot(options) {
   const host = createFakeHost(options);
   const tk = createToolkit({ splayer: host, clock: host._test });
   tk.start();
+  host._test.prime(null, "paused"); // 模拟宿主就绪时补发的初始快照
   return { host, tk, t: host._test };
 }
 
@@ -117,6 +118,27 @@ test("睡眠定时：队列自然播完（isFinished）也会收尾", async () =
   assert.equal(t.calls.pause.length, 1);
 });
 
+test("睡眠定时：当前曲目播完后暂停，且不再对初始快照 / 重注册快照误触发", async () => {
+  const { host, t } = boot();
+  host._test.changeSetting(SETTING.sleepEnabled, true);
+  host._test.changeSetting(SETTING.sleepMode, "trackEnd");
+  // 用户点选新曲：trackChange 先于 playStateChange 到达时不应立即暂停（新曲还未播放）
+  t.emitPlayer("trackChange", { track: makeTrack({ id: "first" }) });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(t.calls.pause.length, 0);
+  await t.clickMenu(MENU.startSleep);
+  // 开始播放当前曲目后，宿主因切菜单开关重发当前曲目快照：不应暂停
+  t.emitPlayer("playStateChange", { state: "playing", position: 0 });
+  host._test.changeSetting(SETTING.menuEnabled, false);
+  t.prime(makeTrack({ id: "first" }), "playing");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(t.calls.pause.length, 0, "重注册触发的快照不应触发暂停");
+  // 真正切到下一首时才暂停
+  t.emitPlayer("trackChange", { track: makeTrack({ id: "second" }) });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(t.calls.pause.length, 1);
+});
+
 test("睡眠定时：重启恢复 trackEnd 时，就绪快照不会立即暂停，真正的切歌才暂停", async () => {
   const host = createFakeHost();
   await host.storage.set(STORAGE.sleepState, { mode: "trackEnd", endAt: 0, fadeSeconds: 5 });
@@ -130,6 +152,18 @@ test("睡眠定时：重启恢复 trackEnd 时，就绪快照不会立即暂停�
   assert.equal(host._test.calls.pause.length, 0, "就绪快照不应触发暂停");
   await host._test.playTrack(makeTrack({ id: "next" }));
   assert.equal(host._test.calls.pause.length, 1);
+});
+
+test("睡眠定时：只有影响菜单项的设置才重新注册（避免多余快照）", () => {
+  const { host, t } = boot();
+  const count = t.registrations.length;
+  t.changeSetting(SETTING.sleepMinutes, 5);
+  t.changeSetting(SETTING.sleepFadeSeconds, 3);
+  t.changeSetting(SETTING.volumeMax, 60);
+  t.changeSetting(SETTING.sleepEnabled, true);
+  assert.equal(t.registrations.length, count, "非菜单设置变化不应调用 register");
+  t.changeSetting(SETTING.menuEnabled, false);
+  assert.equal(t.registrations.length, count + 1, "菜单开关变化才重新注册 menus");
 });
 
 test("睡眠定时：重启后恢复未到期的倒计时", async () => {

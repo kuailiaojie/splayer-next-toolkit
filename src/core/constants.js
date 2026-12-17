@@ -7,8 +7,9 @@
 const PLUGIN_ID = "kxin.splayer-next-toolkit";
 const PLUGIN_VERSION = "1.0.0";
 
-/** 宿主 API 级别：取所有功能所用方法的最低要求（getStatus/notify 为 4）。 */
-const API_LEVEL = 4;
+/** 宿主 API 级别：取所有功能所用方法与字段的最低要求。
+ *  getStatus / notify 需 4；musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5。 */
+const API_LEVEL = 5;
 
 /** 设置键 */
 const SETTING = Object.freeze({
@@ -23,7 +24,6 @@ const SETTING = Object.freeze({
   historyLimit: "historyLimit",
 
   lyricEnabled: "lyricEnabled",
-  lyricProvider: "lyricProvider",
 
   coverEnabled: "coverEnabled",
 
@@ -39,7 +39,6 @@ const SETTING = Object.freeze({
 const STORAGE = Object.freeze({
   history: "playHistory",
   sleepState: "sleepState",
-  volumeSaved: "volumeSaved",
 });
 
 /** 内置平台 → 菜单中打开的歌曲页面 URL 模板 */

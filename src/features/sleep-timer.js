@@ -9,7 +9,7 @@
  * player.pause(2, control)、notify(4, ui)、player.on(2)。
  */
 const { SETTING, STORAGE, MENU } = require("../core/constants");
-const { msToMinutes } = require("../core/track");
+const { msToMinutes, trackKey } = require("../core/track");
 
 /** 渐出阶段每步间隔（毫秒） */
 const FADE_STEP_MS = 1000;
@@ -204,11 +204,25 @@ function createSleepTimer(ctx) {
     }
   }
 
-  /** 插件就绪时宿主会补发一次当前曲目快照，不算“播完”；只有看到 playing 后的 trackChange 才触发 trackEnd 暂停 */
+  /** 只有看到 playing 后的真实 trackChange 才触发 trackEnd 暂停（避免插件就绪时补发的快照误触发） */
   let seenPlaying = false;
+  /** 上一次见到的曲目标识：用于识破宿主在就绪 / 重新注册 menus 后重发的“当前曲目快照” */
+  let currentTrackKey = "";
 
-  /** 由外部转发进来的播放事件 */
-  function onTrackChange(payload) {
+  /**
+   * 由外部转发进来的播放事件
+   * @param payload - 事件数据
+   * @param isSnapshot - 是否宿主补发的当前播放快照（不是真实切歌）
+   */
+  function onTrackChange(payload, isSnapshot) {
+    const track = payload && payload.track;
+    if (track) {
+      const key = trackKey(track);
+      const repeated = key === currentTrackKey;
+      currentTrackKey = key;
+      if (repeated) return;
+    }
+    if (isSnapshot) return;
     if (state.mode === "trackEnd" && seenPlaying) {
       // 新曲目已经开始：立即暂停（手动切歌同样会触发，与旧版行为一致）
       splayer.log.info("[toolkit] sleep: track ended, pausing");
@@ -216,9 +230,14 @@ function createSleepTimer(ctx) {
     }
   }
 
-  /** 队列自然播完（不再切到下一首）时 state 变为 stopped，也要暂停收尾 */
-  async function onPlayStateChange(payload) {
+  /**
+   * 队列自然播完（不再切到下一首）时 state 变为 stopped，也要暂停收尾
+   * @param payload - 事件数据
+   * @param isSnapshot - 是否宿主补发的当前播放快照
+   */
+  async function onPlayStateChange(payload, isSnapshot) {
     if (payload && payload.state === "playing") seenPlaying = true;
+    if (isSnapshot) return;
     if (state.mode !== "trackEnd" || !seenPlaying || !payload || payload.state === "playing") return;
     try {
       const status = await splayer.player.getStatus();

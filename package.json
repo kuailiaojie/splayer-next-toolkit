@@ -8,6 +8,7 @@
   "scripts": {
     "build": "node scripts/build.js",
     "test": "node --test test/",
+    "test:live": "node scripts/run-live.js",
     "check": "node --check dist/splayer-next-toolkit.user.js"
   },
   "engines": {

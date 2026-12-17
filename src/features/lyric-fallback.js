@@ -8,8 +8,8 @@
  * 歌词提供方：LRCLIB（https://lrclib.net，公开、无需密钥）。
  * 用到的宿主方法：register.sources(1)、on("musicSearch"/"musicLyric")(1)、request(1, network)。
  */
-const { SETTING } = require("../core/constants");
-const { splitKeyword, relevance } = require("../core/text");
+const { SETTING, PLUGIN_VERSION } = require("../core/constants");
+const { splitKeyword, keywordRelevance, artistMatchesKeyword } = require("../core/text");
 
 const SOURCE_KEY = "toolkit-lyric";
 const LRCLIB_BASE = "https://lrclib.net/api";
@@ -23,34 +23,42 @@ function createLyricFallback(ctx) {
 
   async function lrclib(path, query) {
     const url = LRCLIB_BASE + path + (query ? "?" + query.toString() : "");
-    const response = await splayer.request(url, { responseType: "json", timeout: 10000 });
+    const response = await splayer.request(url, {
+      responseType: "json",
+      timeout: 10000,
+      headers: { "User-Agent": "SPlayerNextToolkit/" + PLUGIN_VERSION },
+    });
     if (response.status < 200 || response.status >= 300) {
       throw new Error("lrclib http " + response.status);
     }
     return response.body;
   }
 
-  function toCandidate(item) {
+  /**
+   * 转成宿主候选。宿主匹配器要求候选 singer 与曲目歌手字符串匹配；
+   * 遇到繁简/译名差异（候选歌手与搜索关键词无字符重合）时，把原始关键词附在 singer 末尾作为匹配提示，
+   * 歌名与时长仍由宿主原有规则把关。
+   */
+  function toCandidate(item, keyword) {
     const durationMs = Number(item.duration);
+    const rawSinger = item.artistName || "";
+    let singer = rawSinger;
+    if (keyword) {
+      if (!rawSinger) singer = keyword;
+      else if (!artistMatchesKeyword(rawSinger, keyword)) singer = rawSinger + " " + keyword;
+    }
     return {
       id: String(item.id),
       name: item.trackName || "",
-      singer: item.artistName || "",
+      singer: singer,
       album: item.albumName || "",
       durationMs: Number.isFinite(durationMs) ? Math.round(durationMs * 1000) : undefined,
     };
   }
 
-  /** 候选排序分：歌名对 name，歌手对 singer（关键词无分隔符时取最后一段作为歌手），带时间轴歌词加分 */
-  function score(item, title, artist) {
-    return relevance(item.trackName, item.artistName, title, artist, !!item.syncedLyrics);
-  }
-
-  /** 宿主关键词 “歌名 歌手1 歌手2” 无分隔符时，粗略取最后一段作为歌手用于排序 */
-  function artistGuess(keyword, artist) {
-    if (artist) return artist;
-    const parts = String(keyword).trim().split(/\s+/);
-    return parts.length > 1 ? parts[parts.length - 1] : "";
+  /** 候选排序分：按宿主传入的 “歌名 歌手” 关键词整体计算歌名 / 歌手匹配 + 时间轴歌词加分 */
+  function score(item, keyword) {
+    return keywordRelevance(item.trackName, item.artistName, keyword, !!item.syncedLyrics);
   }
 
   async function onMusicSearch(req) {
@@ -63,13 +71,12 @@ function createLyricFallback(ctx) {
     if (!keyword) return { list: [] };
 
     const { title, artist } = splitKeyword(keyword);
-    const artistForRank = artistGuess(keyword, artist);
     const attempts = [new URLSearchParams({ q: keyword })];
     if (artist) attempts.push(new URLSearchParams({ track_name: title, artist_name: artist }));
     let items = [];
-    for (const query of attempts) {
+    for (let i = 0; i < attempts.length; i++) {
       try {
-        const body = await lrclib("/search", query);
+        const body = await lrclib("/search", attempts[i]);
         items = Array.isArray(body) ? body : [];
       } catch (error) {
         splayer.log.warn("[toolkit] lyric: search failed", error);
@@ -79,13 +86,15 @@ function createLyricFallback(ctx) {
     }
     if (!items.length) return { list: [] };
     items = items
-      .map(function (item) { return { item: item, s: score(item, title, artistForRank) }; })
+      .map(function (item) { return { item: item, s: score(item, keyword) }; })
+      .filter(function (x) { return x.s > 0; })
       .sort(function (a, b) { return b.s - a.s; })
       .map(function (x) { return x.item; });
+    if (!items.length) return { list: [] };
     const start = (page - 1) * limit;
     const pageItems = items.slice(start, start + limit);
     return {
-      list: pageItems.map(toCandidate),
+      list: pageItems.map(function (item) { return toCandidate(item, keyword); }),
       total: items.length,
       hasMore: start + pageItems.length < items.length,
     };
@@ -116,7 +125,7 @@ function createLyricFallback(ctx) {
     };
   }
 
-  return { sources, onMusicSearch, onMusicLyric, score, artistGuess, toCandidate, SOURCE_KEY, LRCLIB_BASE };
+  return { sources, onMusicSearch, onMusicLyric, score, toCandidate, SOURCE_KEY, LRCLIB_BASE };
 }
 
 module.exports = { createLyricFallback };
