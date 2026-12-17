@@ -1,0 +1,3511 @@
+---
+url: /plugins/api.md
+---
+# Common APIs
+
+These APIs are shared by all plugins. All methods belong to `splayer`; times are in milliseconds.
+
+## Host information {#host}
+
+No permission required; minimum API level 1.
+
+| Property     | Type     | Description                         |
+| ------------ | -------- | ----------------------------------- |
+| `pluginId`   | `string` | Plugin ID                           |
+| `apiLevel`   | `number` | Current host API level              |
+| `locale`     | `string` | Application locale, such as `en-US` |
+| `appVersion` | `string` | Application version                 |
+
+## Capability registration {#register}
+
+Declare capabilities during initialization. A plugin can combine source resolution, event subscriptions, settings, and menus. On subsequent calls, omitted fields remain unchanged; supplied event, control marker, setting, and menu fields replace their previous declarations.
+
+**Call:** `splayer.register(args)`
+
+**API version:** 1; event, control marker, setting, and menu declarations are available from 2.
+
+**Permission:** None; displaying and executing menus requires `ui`.
+
+**Parameters:**
+
+* `args.sources` (`Record<string, SourceCapability>`, optional): [Source capabilities](/en/plugins/source#register).
+* `args.events` (`PlaybackEventKind[]`, optional): [Playback events](/en/plugins/control#event-types) to receive; none by default.
+* `args.controls` (`boolean`, optional): Playback-control marker; default `false`.
+* `args.settings` (`PluginSettingItem[]`, optional): [User settings](#setting-declarations).
+* `args.menus` (`PluginMenuItem[]`, optional): [Track menus](#menu-items).
+
+**Returns:** `void`.
+
+## Music services {#music}
+
+### Online search {#search-online}
+
+Searches online tracks and returns [Track](/en/types#track) objects ready for playback or queue insertion.
+
+**Call:** `splayer.music.searchOnline(options)`
+
+**API version:** 4
+
+**Permission:** `network`
+
+**Parameters:**
+
+* `options.platform` (`"netease" | "qqmusic" | "kugou"`): Required platform identifier
+* `options.query` (`string`): Search text, 1–200 characters after trimming
+* `options.page` (`number`): Optional integer 1–100; default 1
+* `options.limit` (`number`): Optional integer 1–50; default 20
+
+**Returns:** `Promise<{ platform, page, total, hasMore, tracks }>`. `platform: string` and `page: number` identify the query; `total: number` is the match count, `hasMore: boolean` indicates another page, and `tracks: Track[]` contains this page's tracks.
+
+```js
+const result = await splayer.music.searchOnline({
+  platform: "netease",
+  query: "demo",
+  limit: 5,
+});
+splayer.log.info(result.tracks);
+```
+
+### Library search {#search-library}
+
+Searches the scanned local library by title, artist, or album.
+
+**Call:** `splayer.music.searchLibrary(query, limit?)`
+
+**API version:** 4
+
+**Permission:** `library`
+
+**Parameters:**
+
+* `query` (`string`): Search text, 1–200 characters after trimming
+* `limit` (`number`): Optional integer 1–100; default 20
+
+**Returns:** `Promise<{ total: number; tracks: Track[] }>`. `total` is the match count; `tracks` contains at most `limit` tracks.
+
+```js
+const { total, tracks } = await splayer.music.searchLibrary("demo", 10);
+splayer.log.info(total, tracks);
+```
+
+### Platform APIs {#platform-api}
+
+Calls the application's existing platform APIs using its current account session and request handling. Existing read and write endpoints are available without supplying a separate Cookie.
+
+**Call:** `splayer.api.call(platform, name, params?)`
+
+**API version:** 4
+
+**Permission:** `api`
+
+**Parameters:**
+
+* `platform` (`"netease" | "qqmusic" | "kugou"`): Platform identifier
+* `name` (`string`): Endpoint name, 1–256 characters; `netease` also accepts paths starting with `/api/`
+* `params` (`Record<string, unknown>`): Optional, defaults to `{}`; fields depend on the endpoint
+
+**Returns:** `Promise<ApiCallResponse>`, preserving the endpoint's business response:
+
+| Result                          | Response                                                          |
+| ------------------------------- | ----------------------------------------------------------------- |
+| Successful `netease` call       | `{ ok: true, status: number, body: unknown }`                     |
+| Other successful platform calls | `{ ok: true, data: unknown }`                                     |
+| Endpoint failure                | `{ ok: false, error: string }`, possibly with `status` and `body` |
+
+Inspect the business status inside `body` or `data` as well as `ok`. Authentication credentials such as cookies and login tokens are removed from responses. Invalid parameters reject.
+
+For path-based calls, `params` contains request data; `crypto` selects `weapi`, `eapi`, `linuxapi`, `xeapi`, or `api` (default `api`):
+
+::: code-group
+
+```js [Endpoint name]
+const result = await splayer.api.call("netease", "song_detail", { ids: "123" });
+if (!result.ok) throw new Error(result.error);
+if (result.body.code !== 200) throw new Error(result.body.message || "Request failed");
+splayer.log.info(result.body.songs);
+```
+
+```js [Business path]
+const result = await splayer.api.call("netease", "/api/listen/together/status/get", {
+  crypto: "api",
+});
+```
+
+:::
+
+Paths cannot be full URLs. `params` does not accept `cookie`, `domain`, `proxy`, or `headers`; use [request](#request) for external services. Endpoint names and business parameters match the application's [API modules](https://github.com/SPlayer-Dev/SPlayer-Next/tree/dev/electron/main/apis).
+
+## Network and notifications {#network}
+
+### HTTP requests {#request}
+
+Sends an HTTP(S) request using the system proxy. Only explicitly supplied Cookie headers are sent; the application cookie store is not used.
+
+**Call:** `splayer.request(url, options?)`
+
+**API version:** 1
+
+**Permission:** `network`
+
+**Parameters:**
+
+* `url` (`string`): Full `http://` or `https://` URL
+* `options` (`object`): Optional request options
+* `options.method` (`"GET" | "POST"`): `"GET"`; HTTP method
+* `options.headers` (`Record<string, string>`): Request headers
+* `options.body` (`string | ArrayBuffer | Uint8Array`): Request body; serialize JSON yourself
+* `options.timeout` (`number`): `15000`; Timeout, clamped to `1000`–`60000`
+* `options.responseType` (`"text" | "json" | "arraybuffer"`): `"text"`; Response parsing
+
+**Returns:** `Promise<{ status: number; headers: Record<string, string>; body: unknown }>`. The body is a string, parsed JSON, or `Uint8Array`; invalid JSON is returned as raw text. Inspect `status` for the HTTP result. Network failures reject.
+
+```js
+const response = await splayer.request("https://api.example.com/search?q=demo", {
+  responseType: "json",
+});
+splayer.log.info(response.status, response.body);
+```
+
+### System notifications {#notify}
+
+Sends a system notification with the plugin name as its title.
+
+**Call:** `splayer.notify(message)`
+
+**API version:** 4
+
+**Permission:** `ui`
+
+**Parameters:**
+
+* `message` (`string`): Notification text, 1–1000 characters after trimming.
+
+**Returns:** `Promise<void>`. Rejects if system notifications are unsupported; display follows system notification settings.
+
+```js
+await splayer.notify("Task completed");
+```
+
+## Data storage {#storage}
+
+Data is scoped to the plugin ID, persists across restarts, and is removed on uninstall. `key` is a string; `value` must be JSON-serializable.
+
+### Reading a value {#storage-get}
+
+Reads the value for a key. Returns `null` if the key does not exist.
+
+**Call:** `splayer.storage.get(key)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `key` (`string`): Storage key.
+
+**Returns:** `Promise<T | null>`.
+
+### Writing a value {#storage-set}
+
+Saves a value, replacing the existing value if the key already exists.
+
+**Call:** `splayer.storage.set(key, value)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `key` (`string`): Storage key.
+* `value` (`unknown`): JSON-serializable value.
+
+**Returns:** `Promise<void>`.
+
+### Removing a value {#storage-remove}
+
+Removes a key and its value. Does nothing if the key does not exist.
+
+**Call:** `splayer.storage.remove(key)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `key` (`string`): Storage key.
+
+**Returns:** `Promise<void>`.
+
+### Listing keys {#storage-keys}
+
+Lists all keys stored by the current plugin.
+
+**Call:** `splayer.storage.keys()`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:** None.
+
+**Returns:** `Promise<string[]>`.
+
+```js
+await splayer.storage.set("preferences", { enabled: true });
+const preferences = await splayer.storage.get("preferences");
+const keys = await splayer.storage.keys();
+await splayer.storage.remove("preferences");
+```
+
+## Settings {#settings}
+
+### Declaring settings {#setting-declarations}
+
+Declares plugin options that users can edit.
+
+**Call:** `splayer.register({ settings })`
+
+**API version:** 2
+
+**Permission:** None
+
+**Parameters:** `settings: PluginSettingItem[]`. Each setting contains these fields.
+
+* `key` (`string`): Required setting key
+* `type` (`"switch" | "number" | "text" | "select"`): Required control type
+* `label` (`string`): Required display name
+* `default` (`boolean | number | string`): Required default, matching the control's value type
+* `description` (`string`): Optional description
+* `min` / `max` (`number`): Numeric bounds; values are clamped
+* `placeholder` (`string`): Text input placeholder
+* `options` (`{ label: string; value: string }[]`): Select options; `value` is stored
+
+**Control types**
+
+| `type`   | Control      | Value type | Specific fields                        |
+| -------- | ------------ | ---------- | -------------------------------------- |
+| `switch` | Toggle       | `boolean`  | —                                      |
+| `number` | Number input | `number`   | `min`, `max`                           |
+| `text`   | Text input   | `string`   | `placeholder`                          |
+| `select` | Select       | `string`   | `options`; stores the selected `value` |
+
+**Returns:** `void`.
+
+```js
+splayer.register({
+  settings: [
+    { key: "enabled", type: "switch", label: "Enable sync", default: true },
+    { key: "interval", type: "number", label: "Interval (seconds)", default: 30, min: 5 },
+    { key: "token", type: "text", label: "Access token", default: "" },
+    {
+      key: "mode",
+      type: "select",
+      label: "Mode",
+      default: "auto",
+      options: [
+        { label: "Automatic", value: "auto" },
+        { label: "Manual", value: "manual" },
+      ],
+    },
+  ],
+});
+```
+
+### Reading a setting {#get-setting}
+
+Reads the current setting value synchronously. Returns `undefined` if it is not defined.
+
+**Call:** `splayer.getSetting(key)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `key` (`string`): Setting key.
+
+**Returns:** `T | undefined`.
+
+### Observing changes {#setting-change}
+
+Calls the handler with the new value when the setting changes. Registering the handler does not invoke it.
+
+**Call:** `splayer.onSettingChange(key, handler)`
+
+**API version:** 2
+
+**Permission:** None
+
+**Parameters:**
+
+* `key` (`string`): Setting key.
+* `handler` (`(value: unknown) => void`): Callback receiving the new setting value.
+
+**Returns:** `void`.
+
+```js
+const enabled = splayer.getSetting("enabled");
+splayer.onSettingChange("enabled", (value) => {
+  splayer.log.info("enabled", value);
+});
+```
+
+## Menu extensions {#menus}
+
+### Menu items {#menu-items}
+
+Declare items in `register.menus` to show them in track context menus and the player bar's More menu.
+
+**Call:** `splayer.register({ menus })`
+
+**API version:** 2
+
+**Permission:** `ui`
+
+**Parameters:** `menus: PluginMenuItem[]`. Each menu item contains these fields.
+
+* `id` (`string`): Required identifier, unique within the plugin
+* `label` (`string`): Required display text
+* `sources` (`string[]`): Optional track source list; see [TrackSource](/en/types#tracksource). All sources when omitted
+
+**Returns:** `void`.
+
+### Menu actions {#menu-click}
+
+Registers a handler called by the host when a menu item is clicked. Registering the same action again replaces the previous handler.
+
+**Call:** `splayer.on("menuClick", handler)`
+
+**API version:** 2
+
+**Permission:** `ui`
+
+**Parameters:**
+
+* `handler` (`(req) => Promise<MenuClickRes>`): Menu callback.
+* `req.menuId` (`string`): Menu identifier.
+* `req.track` ([Track](/en/types#track)): Selected track.
+
+**Returns:** Registration returns `void`; the handler returns an object combining any of the fields below, or `{}`.
+
+| Result field | Type     | Description                                 |
+| ------------ | -------- | ------------------------------------------- |
+| `toast`      | `string` | Optional toast message                      |
+| `openUrl`    | `string` | Optional HTTP(S) URL to open in the browser |
+| `copyText`   | `string` | Optional text to copy to the clipboard      |
+
+The handler has a 15-second timeout. Other methods called inside it retain their own permission requirements.
+
+```js
+/**
+ * @name Track tools
+ * @id you.track-tools
+ * @version 1.0.0
+ * @apiLevel 2
+ * @grant ui
+ */
+splayer.register({ menus: [{ id: "copy", label: "Copy track info" }] });
+splayer.on("menuClick", async ({ menuId, track }) => {
+  if (menuId === "copy") {
+    return { copyText: track.title + " - " + track.artists.map((a) => a.name).join(" / ") };
+  }
+  return {};
+});
+```
+
+## Logging {#log}
+
+`args` accepts any number of values to write to the application log. Each method returns `void`.
+
+### Debug logs {#log-debug}
+
+Writes a debug message.
+
+**Call:** `splayer.log.debug(...args)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `...args` (`unknown[]`): Any number of values to log.
+
+**Returns:** `void`.
+
+### Informational logs {#log-info}
+
+Writes an informational message.
+
+**Call:** `splayer.log.info(...args)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `...args` (`unknown[]`): Any number of values to log.
+
+**Returns:** `void`.
+
+### Warning logs {#log-warn}
+
+Writes a warning.
+
+**Call:** `splayer.log.warn(...args)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `...args` (`unknown[]`): Any number of values to log.
+
+**Returns:** `void`.
+
+### Error logs {#log-error}
+
+Writes an error.
+
+**Call:** `splayer.log.error(...args)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `...args` (`unknown[]`): Any number of values to log.
+
+**Returns:** `void`.
+
+```js
+splayer.log.debug("response", { status: 200 });
+splayer.log.info("ready");
+splayer.log.warn("empty result");
+splayer.log.error("request failed");
+```
+
+## Hashing and encryption {#crypto}
+
+All utilities return synchronously. `Bytes` means `Buffer | Uint8Array`; `Input` means `string | Uint8Array`. String inputs use UTF-8 by default; binary outputs are `Buffer` objects.
+
+**Namespace:** `splayer.utils.crypto`
+
+### MD5 digest {#crypto-md5}
+
+Computes an MD5 digest as a hexadecimal string.
+
+**Call:** `splayer.utils.crypto.md5(data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Input`): Input data.
+
+**Returns:** `string`.
+
+### SHA-1 digest {#crypto-sha1}
+
+Computes a SHA-1 digest as a hexadecimal string.
+
+**Call:** `splayer.utils.crypto.sha1(data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Input`): Input data.
+
+**Returns:** `string`.
+
+### SHA-256 digest {#crypto-sha256}
+
+Computes a SHA-256 digest as a hexadecimal string.
+
+**Call:** `splayer.utils.crypto.sha256(data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Input`): Input data.
+
+**Returns:** `string`.
+
+### HMAC digest {#crypto-hmac}
+
+Computes an HMAC with the specified algorithm and key, returning a hexadecimal string.
+
+**Call:** `splayer.utils.crypto.hmac(algo, key, data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `algo` (`string`): Digest algorithm, such as `sha256`.
+* `key` (`Input`): Secret key.
+* `data` (`Input`): Input data.
+
+**Returns:** `string`.
+
+### Random bytes {#crypto-random}
+
+Generates the specified number of random bytes.
+
+**Call:** `splayer.utils.crypto.randomBytes(size)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `size` (`number`): Non-negative integer number of random bytes.
+
+**Returns:** `Buffer`.
+
+### AES encryption {#crypto-aes-encrypt}
+
+Encrypts data using the specified AES algorithm. Key and IV lengths must match the algorithm.
+
+**Call:** `splayer.utils.crypto.aesEncrypt(data, key, mode, iv?)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Input`): Input data.
+* `key` (`Bytes`): Secret key.
+* `mode` (`string`): AES algorithm name, such as `aes-128-cbc`.
+* `iv?` (`Bytes`): Optional initialization vector, matching the algorithm.
+
+**Returns:** `Buffer`.
+
+### AES decryption {#crypto-aes-decrypt}
+
+Decrypts data using the same key, algorithm, and IV used for encryption.
+
+**Call:** `splayer.utils.crypto.aesDecrypt(data, key, mode, iv?)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Bytes`): Input data.
+* `key` (`Bytes`): Secret key.
+* `mode` (`string`): AES algorithm name, such as `aes-128-cbc`.
+* `iv?` (`Bytes`): Optional initialization vector, matching the algorithm.
+
+**Returns:** `Buffer`.
+
+### RSA encryption {#crypto-rsa}
+
+Encrypts data using a PEM public key and OAEP padding.
+
+**Call:** `splayer.utils.crypto.rsaEncrypt(data, publicKey)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Bytes`): Input data.
+* `publicKey` (`string`): PEM public key.
+
+**Returns:** `Buffer`.
+
+```js
+const { crypto, buffer } = splayer.utils;
+const data = buffer.from("demo");
+splayer.log.info(crypto.md5(data), crypto.sha1(data), crypto.sha256(data));
+const signature = crypto.hmac("sha256", "secret", data);
+const key = crypto.randomBytes(16);
+const iv = crypto.randomBytes(16);
+const encrypted = crypto.aesEncrypt(data, key, "aes-128-cbc", iv);
+const decrypted = crypto.aesDecrypt(encrypted, key, "aes-128-cbc", iv);
+splayer.log.info(buffer.bufToString(decrypted));
+```
+
+For `rsaEncrypt`, use a valid PEM public key provided by the service:
+
+```js
+const encrypted = splayer.utils.crypto.rsaEncrypt(splayer.utils.buffer.from("demo"), publicKeyPem);
+```
+
+## Byte buffers {#buffer}
+
+**Namespace:** `splayer.utils.buffer`
+
+### Creating a buffer {#buffer-from}
+
+Converts text or binary data to a Buffer.
+
+**Call:** `splayer.utils.buffer.from(data, enc?)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`string | ArrayBuffer | SharedArrayBuffer | Uint8Array | number[]`): Input data.
+* `enc?` (`string`): Optional string encoding, default `utf8`.
+
+**Returns:** `Buffer`.
+
+### Decoding text {#buffer-string}
+
+Converts bytes to a string using the specified encoding, defaulting to UTF-8.
+
+**Call:** `splayer.utils.buffer.bufToString(buf, enc?)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `buf` (`Bytes`): Byte array to decode.
+* `enc?` (`string`): Optional string encoding, default `utf8`.
+
+**Returns:** `string`.
+
+### Concatenating buffers {#buffer-concat}
+
+Concatenates byte arrays in order.
+
+**Call:** `splayer.utils.buffer.concat(list)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `list` (`Bytes[]`): Ordered byte arrays to concatenate.
+
+**Returns:** `Buffer`.
+
+```js
+const a = splayer.utils.buffer.from("hello");
+const b = splayer.utils.buffer.from("20776f726c64", "hex");
+const joined = splayer.utils.buffer.concat([a, b]);
+splayer.log.info(splayer.utils.buffer.bufToString(joined, "utf8"));
+```
+
+## Base64 encoding {#base64}
+
+**Namespace:** `splayer.utils.base64`
+
+### Encoding text {#base64-encode}
+
+Encodes data as a Base64 string.
+
+**Call:** `splayer.utils.base64.encode(data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Input`): Input data.
+
+**Returns:** `string`.
+
+### Decoding text {#base64-decode}
+
+Decodes a Base64 string to UTF-8 text.
+
+**Call:** `splayer.utils.base64.decode(data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`string`): Input data.
+
+**Returns:** `string`.
+
+```js
+const encoded = splayer.utils.base64.encode("hello");
+const text = splayer.utils.base64.decode(encoded);
+```
+
+## Compression {#zlib}
+
+**Namespace:** `splayer.utils.zlib`
+
+### zlib compression {#zlib-deflate}
+
+Compresses data in zlib format.
+
+**Call:** `splayer.utils.zlib.deflate(data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Bytes`): Input data.
+
+**Returns:** `Buffer`.
+
+### zlib decompression {#zlib-inflate}
+
+Decompresses zlib data.
+
+**Call:** `splayer.utils.zlib.inflate(data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Bytes`): Input data.
+
+**Returns:** `Buffer`.
+
+### gzip compression {#zlib-gzip}
+
+Compresses data in gzip format.
+
+**Call:** `splayer.utils.zlib.gzip(data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Bytes`): Input data.
+
+**Returns:** `Buffer`.
+
+### gzip decompression {#zlib-gunzip}
+
+Decompresses gzip data.
+
+**Call:** `splayer.utils.zlib.gunzip(data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data` (`Bytes`): Input data.
+
+**Returns:** `Buffer`.
+
+```js
+const data = splayer.utils.buffer.from("hello");
+const packed = splayer.utils.zlib.deflate(data);
+const unpacked = splayer.utils.zlib.inflate(packed);
+const gzipped = splayer.utils.zlib.gzip(data);
+const restored = splayer.utils.zlib.gunzip(gzipped);
+```
+
+---
+
+---
+url: /troubleshooting/macos.md
+---
+# Common macOS Issues
+
+## Application signing
+
+### macOS cannot verify the developer
+
+1. Open **System Settings → Privacy & Security**, find the blocked app, and click **Open Anyway**.
+2. Or run:
+
+```bash
+sudo xattr -rd com.apple.quarantine /Applications/SPlayer-Next.app
+```
+
+If macOS says the app is damaged, see [macOS reports a damaged app](/en/troubleshooting/macos-damaged).
+
+To remove all extended attributes:
+
+```bash
+sudo xattr -cr /Applications/SPlayer-Next.app
+```
+
+## System integration
+
+SPlayer-Next integrates with macOS Now Playing through the native `media-ctrl` module. If Control Center or lock-screen controls do not update, restart the app and close another player that may own the media session.
+
+If media keys do not work, close applications that may capture them and review **System Settings → Keyboard → Keyboard Shortcuts**.
+
+## Update failures
+
+1. Download the latest build from [GitHub Releases](https://github.com/SPlayer-Dev/SPlayer-Next/releases).
+2. Remove the old application and reinstall.
+3. Check your network connection.
+
+---
+
+---
+url: /contributing.md
+---
+# Contributing
+
+Thank you for contributing to SPlayer-Next. This page covers the local environment and core conventions.
+
+## Requirements
+
+* **Node.js** >= 24.0.0
+* **pnpm** >= 12
+* **Rust toolchain** for [native modules](/en/native)
+
+## Getting started
+
+```bash
+git clone https://github.com/SPlayer-Dev/SPlayer-Next.git
+cd SPlayer-Next
+pnpm install
+pnpm dev
+
+# Pass arguments to the application
+pnpm dev -- [arguments]...
+```
+
+Set `SKIP_NATIVE_BUILD=true` to skip Rust compilation during renderer-only development.
+
+## Building
+
+```bash
+pnpm build
+pnpm build:win
+pnpm build:mac
+pnpm build:linux
+
+# Build selected electron-builder targets
+pnpm build:win nsis
+pnpm build:mac dmg
+pnpm build:linux tar.gz
+
+# Build unpacked output for local testing
+pnpm build:unpack
+```
+
+See [electron-builder targets](https://www.electron.build/docs/targets) for all package targets.
+
+## Common scripts
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm format
+pnpm build:native
+pnpm build:native --dev
+```
+
+## Project structure
+
+```text
+electron/main/      Main process: windows, IPC, native modules, services
+electron/preload/   contextBridge APIs exposed as window.api
+src/                Vue 3 renderer application
+windows/            Desktop lyric, Dynamic Island, and taskbar lyric windows
+native/             Rust native modules built with NAPI-RS
+shared/             Cross-process types and defaults
+```
+
+## Conventions
+
+* Write code comments in Chinese. Use standard JSDoc for methods and comment only when the reason is not obvious.
+* Follow Prettier: double quotes, semicolons, 100 columns, and trailing commas.
+* Run `pnpm typecheck` and `pnpm lint` before submitting.
+* Import native types from `@splayer/*`; do not edit generated `native/*/index.d.ts` files.
+* Use Conventional Commits in the form `<type>: <Chinese summary>` and keep the title on one line.
+
+## Application localization
+
+The application uses [vue-i18n](https://vue-i18n.intlify.dev/). Locale files are stored in `src/i18n/locales/`.
+
+### Visual Studio Code
+
+Install [i18n Ally](https://marketplace.visualstudio.com/items?itemName=Lokalise.i18n-ally) and configure:
+
+```json
+{
+  "i18n-ally.localesPaths": "./src/i18n/locales/"
+}
+```
+
+### JetBrains IDEs
+
+Install [Easy i18n](https://plugins.jetbrains.com/plugin/16316-easy-i18n), select the `VUE_I18N` preset, and use this path template:
+
+```text
+$PROJECT_DIR$/src/i18n/locales/{locale}.json
+```
+
+## Pull requests
+
+1. Create a feature branch from `dev`.
+2. Run formatting, type checking, and linting.
+3. Open the PR against `dev` and clearly describe the motivation and changes.
+
+---
+
+---
+url: /troubleshooting/debug.md
+---
+# Debug Mode and Error Diagnosis
+
+## Developer Tools
+
+Open **Developer Tools** from the gear menu in the upper-right corner. In development builds, press `Ctrl + Shift + I` on Windows/Linux or `Cmd + Option + I` on macOS.
+
+| Panel           | Purpose                           |
+| --------------- | --------------------------------- |
+| **Console**     | Logs, errors, and stack traces    |
+| **Network**     | Network requests and status codes |
+| **Application** | Local storage and cached data     |
+
+## Log files
+
+The easiest route is **Settings → About → Open log directory**.
+
+| System  | Path                                                        |
+| ------- | ----------------------------------------------------------- |
+| Windows | `%APPDATA%\SPlayer-Next\app-data\logs\`                     |
+| macOS   | `~/Library/Application Support/SPlayer-Next/app-data/logs/` |
+| Linux   | `~/.config/SPlayer-Next/app-data/logs/`                     |
+
+Native module logs are in `app-data/logs/native/`.
+
+## Common checks
+
+* **No playback, stuttering, or silence:** Check Console errors, the source URL, and the selected output device.
+* **Cover or lyrics fail:** Inspect failed Network requests and verify that the source is reachable.
+* **Broken UI or blank window:** Inspect the Console, clear `app-data/cache/`, and restart.
+
+## Filing an issue
+
+Include the operating system and version, SPlayer-Next version or commit, complete error output, and reproducible steps. For Linux, also include the desktop environment, distribution, package format or third-party build script, and review [Wayland compatibility](/en/troubleshooting/wayland).
+
+## Resetting the app
+
+::: warning Data loss
+Resetting deletes all local user data, including accounts, playlists, settings, and the local library index.
+:::
+
+```bat
+:: Windows
+rd /s /q "%APPDATA%\SPlayer-Next"
+```
+
+```bash
+# macOS
+rm -rf ~/Library/Application\ Support/SPlayer-Next
+
+# Linux
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/SPlayer-Next"
+```
+
+---
+
+---
+url: /download.md
+---
+
+# Download SPlayer-Next
+
+The list below fetches the latest release for the selected channel from GitHub and recommends a package for your system. Stable is selected by default. If GitHub is slow, choose a download mirror.
+
+## Release channels
+
+| Channel     | Intended audience       | Releases received | Example              |
+| ----------- | ----------------------- | ----------------- | -------------------- |
+| **Stable**  | Everyday use            | Stable            | `1.2.0`              |
+| **Beta**    | Early feature access    | Beta, then Stable | `1.3.0-beta.1`       |
+| **Nightly** | Development and testing | Daily builds      | `1.3.0-nightly.1100` |
+
+Beta is promoted from Nightly every week, and Nightly is built every day. Change the channel under **Settings → General → Release channel**. Nightly builds may be highly unstable. After moving to a more stable channel, updates resume once that channel publishes a higher version.
+
+## Other sources
+
+* **Previous versions:** Browse all archived builds on [GitHub Releases](https://github.com/SPlayer-Dev/SPlayer-Next/releases).
+* **Development builds:** Download the latest workflow artifact from [GitHub Actions](https://github.com/SPlayer-Dev/SPlayer-Next/actions). A GitHub account is required.
+
+## Installation notes
+
+* **Windows:** Choose the installer for automatic updates or the single-file portable build.
+* **macOS:** If macOS reports that the app is damaged or cannot verify it, see [macOS reports a damaged app](/en/troubleshooting/macos-damaged).
+* **Linux:** Choose AppImage if you are unsure which package format your distribution uses. See [Ubuntu sandbox startup failure](/en/troubleshooting/ubuntu-sandbox) for launch errors.
+
+## Linux installation
+
+### Arch Linux
+
+SPlayer-Next is now available in the [Arch Linux Chinese Community Repository](https://www.archlinuxcn.org/archlinux-cn-repo-and-mirror/).
+
+If the repository is not configured yet, follow the [wiki](https://wiki.archlinuxcn.org/zh/Arch_Linux_%E4%B8%AD%E6%96%87%E7%A4%BE%E5%8C%BA%E4%BB%93%E5%BA%93) to set it up.
+
+Once configured, install it directly:
+
+```bash
+sudo pacman -S splayer-next
+```
+
+The repository also provides a debug symbols package, useful when investigating crashes:
+
+```bash
+sudo pacman -S splayer-next-debug
+```
+
+> \[!IMPORTANT]
+> If the package is out of date, or you run into an error caused by packaging, **please do not report it in this project's repository, but to the Arch Linux Chinese Community Repository**.
+> Open an issue [here](https://github.com/archlinuxcn/repo/issues/new/choose), or [email the package maintainer](mailto:nlsdt@archlinuxcn.org).
+
+### Linux package formats
+
+| Format   | Distributions                                    |
+| -------- | ------------------------------------------------ |
+| AppImage | Distribution-independent; no installation needed |
+| deb      | Debian, Ubuntu, Linux Mint                       |
+| rpm      | Fedora, RHEL, openSUSE                           |
+| pacman   | Manjaro                                          |
+| tar.gz   | Generic archive for manual extraction            |
+
+```bash
+# AppImage
+chmod +x ./splayer-next-*.AppImage
+./splayer-next-*.AppImage
+./splayer-next-*.AppImage --appimage-extract
+
+# deb
+sudo apt install ./splayer-next-*.deb
+
+# rpm
+sudo dnf install ./splayer-next-*.rpm
+sudo zypper install ./splayer-next-*.rpm
+
+# pacman
+sudo pacman -U ./splayer-next-*.pacman
+
+# Archive
+tar -xzf ./splayer-next-*.tar.gz
+cd splayer-next-*/
+./SPlayer-Next
+```
+
+---
+
+---
+url: /api.md
+---
+# External API (HTTP)
+
+SPlayer-Next provides an optional local HTTP API for inspecting and controlling playback. Use the [WebSocket API](/en/socket) for realtime events and [MCP](/en/mcp) for AI applications.
+
+::: warning Disabled by default
+Enable it under **Settings → External API**. The server binds to `127.0.0.1` by default and has **no authentication**. Enable LAN access only on a trusted network.
+:::
+
+MCP has its own switch, port, and lifecycle and does not depend on this API.
+
+## Conventions
+
+* **Base URL:** `http://127.0.0.1:<port>/api`
+* **Default port:** `14558`
+* **Format:** JSON requests and responses (`Content-Type: application/json`)
+* **Time unit:** milliseconds
+* **Successful controls:** `{ "ok": true }`
+* **Invalid input:** HTTP `400` with `{ "error": "<reason>" }`
+
+## Endpoints
+
+| Method | Path               | Description                               |
+| ------ | ------------------ | ----------------------------------------- |
+| `GET`  | `/api/info`        | Application and connection information    |
+| `GET`  | `/api/status`      | Playback status                           |
+| `GET`  | `/api/queue`       | Playback queue                            |
+| `GET`  | `/api/volume`      | Current volume                            |
+| `GET`  | `/api/now-playing` | Lightweight snapshot without full lyrics  |
+| `GET`  | `/api/lyrics`      | Fully parsed lyrics for the current track |
+| `POST` | `/api/play`        | Play                                      |
+| `POST` | `/api/pause`       | Pause                                     |
+| `POST` | `/api/stop`        | Stop                                      |
+| `POST` | `/api/next`        | Next track                                |
+| `POST` | `/api/prev`        | Previous track                            |
+| `POST` | `/api/toggle-like` | Toggle like state of the current track    |
+| `POST` | `/api/seek`        | Seek                                      |
+| `POST` | `/api/volume`      | Set volume                                |
+
+## Queries
+
+### Application information
+
+```http
+GET /api/info
+```
+
+```json
+{ "name": "SPlayer-Next", "version": "1.0.0", "wsClients": 0 }
+```
+
+### Playback status
+
+```http
+GET /api/status
+```
+
+```json
+{
+  "state": "playing",
+  "position": 12000,
+  "duration": 240000,
+  "volume": 1,
+  "isFinished": false,
+  "currentIndex": 3
+}
+```
+
+| Field          | Type      | Description                                                                           |
+| -------------- | --------- | ------------------------------------------------------------------------------------- |
+| `state`        | `string`  | State such as `playing` or `paused`                                                   |
+| `position`     | `number`  | Current position in milliseconds                                                      |
+| `duration`     | `number`  | Total duration in milliseconds                                                        |
+| `volume`       | `number`  | Volume from 0 to 1                                                                    |
+| `isFinished`   | `boolean` | Whether the current track has ended                                                   |
+| `currentIndex` | `number`  | Zero-based current-track index in the entire queue; -1 when no queue item is selected |
+
+### Playback queue
+
+Reads the queue in its current playback order, including the shuffled order.
+
+```http
+GET /api/queue?offset=0&limit=20
+```
+
+**Parameters:**
+
+* `offset` (`number`): Optional integer offset, starting at 0; defaults to 0.
+* `limit` (`number`): Optional number of tracks, from 1 to 100; defaults to 50.
+
+**Response:**
+
+| Field          | Type      | Description                                                             |
+| -------------- | --------- | ----------------------------------------------------------------------- |
+| `tracks`       | `Track[]` | Tracks in this page; see [Track](/en/types#track)                       |
+| `total`        | `number`  | Total tracks in the queue                                               |
+| `currentIndex` | `number`  | Zero-based index in the entire queue; -1 when no queue item is selected |
+| `offset`       | `number`  | Offset used for this request                                            |
+
+An offset beyond the queue returns an empty tracks array. Invalid parameters return 400; an unavailable or unresponsive playback window returns 500.
+
+### Volume
+
+```http
+GET /api/volume
+```
+
+```json
+{ "volume": 1 }
+```
+
+### Now playing
+
+```http
+GET /api/now-playing
+```
+
+Returns a lightweight snapshot suitable for frequent polling. `liked` indicates whether the current track is liked, `lyricAvailable` indicates whether lyrics exist, and `lyricLineCount` is their line count. Fetch `/api/lyrics` only when needed.
+
+### Lyrics
+
+```http
+GET /api/lyrics
+```
+
+Returns parsed lyrics, source information, and offset. `lyric` is a structured JSON array, avoiding double-encoded JSON strings.
+
+## Playback control
+
+The following endpoints take no body and return `{ "ok": true }`:
+
+```http
+POST /api/play
+POST /api/pause
+POST /api/stop
+POST /api/next
+POST /api/prev
+POST /api/toggle-like
+```
+
+### Seek
+
+```http
+POST /api/seek
+```
+
+```json
+{ "positionMs": 60000 }
+```
+
+`positionMs` is required, must be a number, and must be at least `0`.
+
+### Set volume
+
+```http
+POST /api/volume
+```
+
+```json
+{ "volume": 0.5 }
+```
+
+`volume` is required and must be between `0` and `1`.
+
+## Examples
+
+```bash
+curl http://127.0.0.1:14558/api/status
+
+curl -X POST http://127.0.0.1:14558/api/play
+curl -X POST http://127.0.0.1:14558/api/pause
+curl -X POST http://127.0.0.1:14558/api/next
+
+curl -X POST http://127.0.0.1:14558/api/seek \
+  -H "Content-Type: application/json" \
+  -d '{ "positionMs": 60000 }'
+
+curl -X POST http://127.0.0.1:14558/api/volume \
+  -H "Content-Type: application/json" \
+  -d '{ "volume": 0.5 }'
+```
+
+---
+
+---
+url: /troubleshooting/wayland.md
+---
+# Linux Wayland Compatibility
+
+Some window features are restricted under Wayland. Certain environments may show flicker, corrupted frames, or even compositor hangs. These are common Electron/Chromium Wayland limitations rather than SPlayer-Next-specific behavior.
+
+## Using Xwayland
+
+For flicker, hangs, or broken floating windows, run through X11/Xwayland:
+
+```bash
+pnpm dev -- --ozone-platform=x11
+```
+
+For an installed package, copy `top.imsyy.splayer_next.desktop` from `/usr/share/applications/` to `~/.local/share/applications/` and add the argument to `Exec`:
+
+```desktop
+Exec=/opt/SPlayer-Next/SPlayer-Next --ozone-platform=x11 %U
+```
+
+In KDE Plasma, the same change can be made by editing the application's desktop entry and replacing `%U` with `--ozone-platform=x11 %U`.
+
+> \[!IMPORTANT]
+> Xwayland may not fix global shortcuts and can make them unavailable because it cannot listen to native Wayland input or register through XDG Desktop Portal. KDE users can adjust **System Settings → Application Permissions → Legacy X11 App Support** if they accept the security trade-off.
+
+## Known window limitations
+
+Wayland intentionally prevents applications from reading or setting global coordinates and applies stricter rules to transparent, borderless, always-on-top windows.
+
+| Feature                           | Possible behavior under Wayland                     |
+| --------------------------------- | --------------------------------------------------- |
+| Desktop lyrics / Dynamic Island   | Rendering errors, opaque background, wrong position |
+| Absolute positioning and snapping | Unavailable or inaccurate                           |
+| Always on top                     | Limited compositor support                          |
+| Click-through                     | May not work                                        |
+| Global cursor hover detection     | Hidden/interactive behavior may be inaccurate       |
+| Global shortcuts                  | May fail to register                                |
+
+Behavior varies between GNOME Mutter, KDE KWin, wlroots-based compositors, and other environments.
+
+## Desktop lyric window rules
+
+The desktop lyric window has the fixed title `SPlayer-Next - Desktop Lyric`. In KWin, create a rule matching window class `top.imsyy.splayer_next` and this exact title. You can force Always on Top, Overlay layer, All Desktops, and skip taskbar/pager/switcher behavior.
+
+Example KWin rule:
+
+```ini
+[SPlayer Next Desktop Lyric]
+Description=SPlayer Next Desktop Lyric
+above=true
+aboverule=2
+desktops=\0
+desktopsrule=2
+layer=overlay
+layerrule=2
+skippager=true
+skippagerrule=2
+skipswitcher=true
+skipswitcherrule=2
+skiptaskbar=true
+skiptaskbarrule=2
+title=SPlayer-Next - Desktop Lyric
+titlematch=1
+wmclass=top.imsyy.splayer_next
+wmclassmatch=1
+```
+
+Example Niri rule, which has not been extensively tested:
+
+```kdl
+window-rule {
+    match app-id="top.imsyy.splayer_next" title="SPlayer-Next - Desktop Lyric"
+    open-floating true
+}
+```
+
+If normal mouse dragging does not work, enable **Settings → External Lyrics → Desktop Lyrics → Use CSS dragging**. Otherwise, use the compositor shortcut, such as Meta + left mouse button in KWin or Alt + left mouse button in Mutter.
+
+Click-through while locked is a known issue; Xwayland may help.
+
+## Global shortcuts
+
+On native Wayland, Electron registers global shortcuts through `xdg-desktop-portal`. New shortcuts should trigger a permission request when the app starts. KDE lists them under **System Settings → Keyboard → Shortcuts → SPlayer-Next**.
+
+Electron registers a display name such as `SPlayer-Next shortcut: Ctrl+Shift+Left`. The actual key combination is the binding assigned to that entry in system settings. Changing a shortcut in the app changes the registered name; restart SPlayer-Next after each change so the portal can request permission again.
+
+Check whether the active portal backend exposes GlobalShortcuts:
+
+```bash
+dbus-send --session --dest=org.freedesktop.portal.Desktop --print-reply \
+  --type=method_call /org/freedesktop/portal/desktop \
+  org.freedesktop.DBus.Introspectable.Introspect | grep GlobalShortcuts
+```
+
+See the [XDG Desktop Portal ArchWiki page](https://wiki.archlinux.org/title/XDG_Desktop_Portal#List_of_backends_and_interfaces) for backend support.
+
+## External display alternatives
+
+If Electron floating windows do not work well, a desktop-native panel or widget can read the [HTTP API](/en/api) or [WebSocket API](/en/socket) and render lyrics through the compositor's own UI.
+
+## Reporting a problem
+
+Include the distribution, desktop environment, compositor, whether SPlayer-Next is using native Wayland or Xwayland, and the exact window behavior.
+
+Run `xprop` and click the window: output indicates Xwayland, while no response usually indicates native Wayland. `xeyes` can also distinguish them because its eyes follow the pointer over Xwayland windows but not native Wayland windows.
+
+---
+
+---
+url: /plugins/lx.md
+---
+# LX Compatibility
+
+SPlayer-Next can import LX `user_api` source scripts. The application injects the `lx` compatibility API automatically.
+
+## Importing scripts
+
+Use local import or URL import in **Settings → Plugin Management**. See [Using Plugins](/en/plugins-usage) for installation steps.
+
+Both plain `.js` scripts and compressed script contents starting with `gz_` are supported. Compressed contents are decoded and decompressed automatically.
+
+## Compatibility scope
+
+The compatibility layer supports playback URL resolution, network requests, update alerts, and the `lx.utils.crypto`, `lx.utils.buffer`, and `lx.utils.zlib` utilities. Other LX actions, such as lyrics and search, are not connected. Scripts depending on those actions or other unimplemented APIs cannot be used directly.
+
+| Property               | Value or description                                                                               |
+| ---------------------- | -------------------------------------------------------------------------------------------------- |
+| `lx.version`           | `"2.0.0"`, the compatibility API version, separate from [Plugin API Levels](/en/plugins/changelog) |
+| `lx.env`               | `"desktop"`                                                                                        |
+| `lx.currentScriptInfo` | The script's `name`, `description`, `version`, `author`, `homepage`, and `rawScript`               |
+| `lx.EVENT_NAMES`       | `request`, `inited`, and `updateAlert`                                                             |
+
+Access the API through `lx`, `globalThis.lx`, or `window.lx`. The `window` alias provides script compatibility without a browser DOM.
+
+For new plugins, see [Common APIs](/en/plugins/api) and [Source Resolution](/en/plugins/source).
+
+## Source integration
+
+### Declaring capabilities
+
+Declares supported sources and qualities to the host. Available once per script load.
+
+**Call:** `lx.send(lx.EVENT_NAMES.inited, data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data.sources: Record<string, Source>`: Source declarations. Playback resolution uses `wy`, `tx`, and `kg`.
+* `Source.name?: string`: Source display name.
+* `Source.actions: string[]`: Supported actions. Only `"musicUrl"` is connected; sources without this action are ignored.
+* `Source.qualitys: string[]`: Supported LX qualities. `qualities` is also accepted; `qualitys` takes precedence.
+
+**Returns:** `Promise<void>`. Repeated declarations reject.
+
+```js
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: {
+    wy: {
+      name: "Example source",
+      actions: ["musicUrl"],
+      qualitys: ["128k", "320k", "flac"],
+    },
+  },
+}).catch((error) => console.error(error));
+```
+
+### Resolving URLs
+
+Registers a handler called when the player needs a playback URL. Registering again replaces the previous handler.
+
+**Call:** `lx.on(lx.EVENT_NAMES.request, handler)`
+
+**API version:** 1
+
+**Permission:** None; network requests within the handler require `network`
+
+**Parameters:**
+
+* `handler: (request) => string | { url: string } | Promise<string | { url: string }>`: Handler returning the playback URL.
+* `request.source: string`: Source identifier.
+* `request.action: "musicUrl"`: Resolution action.
+* `request.info.type?: string`: LX quality, listed below.
+* `request.info.musicInfo: object`: Track information including `id`, `songmid`, `songId`, `name`, `singer`, `albumId`, `albumName`, and `img`. Source-specific identifiers are provided when present in track data.
+
+**Returns:** `Promise<void>`, confirming handler registration. Only the `request` event can be subscribed to.
+
+| Host quality | LX request `type` |
+| ------------ | ----------------- |
+| `lq`         | `128k`            |
+| `sq`         | `192k`            |
+| `hq`         | `320k`            |
+| `lossless`   | `flac`            |
+| `hi-res`     | `flac24bit`       |
+
+## Network requests
+
+### Sending a request
+
+Sends an HTTP(S) request and delivers the result through a callback. Requests follow the system proxy.
+
+**Call:** `lx.request(url, options, callback)`
+
+**API version:** 1
+
+**Permission:** `network`
+
+**Parameters:**
+
+* `url: string`: Request URL.
+* `options?: object`: Request options. Pass `undefined` when no options are needed.
+* `options.method?: "GET" | "POST"`: Defaults to `"GET"`.
+* `options.headers?: Record<string, string>`: Request headers.
+* `options.timeout?: number`: Timeout in milliseconds, default 15,000, clamped to 1,000–60,000.
+* `options.body?: string | Uint8Array | ArrayBuffer | object`: Request body. Objects are serialized as JSON.
+* `options.form?: Record<string, unknown>`: URL-encoded form fields. `formData` is also accepted; multipart is not supported. `body` takes precedence when supplied.
+* `callback: (error, response, body) => void`: On success, `error` is `null` and `response` includes `statusCode`, `statusMessage`, `headers`, `bytes`, `raw`, and `body`. JSON response text is parsed; other text remains a string. On failure, the callback receives an error, `undefined`, and `null`.
+
+**Returns:** `() => void`. Calling it suppresses callback delivery while the underlying request continues. `raw` is a Buffer re-encoded from response text and is unsuitable for binary downloads.
+
+```js
+lx.request("https://example.com/api/status", undefined, (error, response, body) => {
+  if (error) {
+    console.error(error);
+    return;
+  }
+  console.log(response.statusCode, body);
+});
+```
+
+## Plugin updates
+
+### Sending an alert {#update-alert}
+
+Reports an available update to the host. Available once per script load.
+
+**Call:** `lx.send(lx.EVENT_NAMES.updateAlert, data)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `data.log?: string`: Release notes.
+* `data.updateUrl?: string`: Download or information URL.
+* `data.version?: string`: New version number. Omit it to show a generic update indicator.
+
+**Returns:** `Promise<void>`. Repeated calls reject.
+
+```js
+lx.send(lx.EVENT_NAMES.updateAlert, {
+  log: "Fix connection issues",
+  updateUrl: "https://example.com/plugins/example.js",
+}).catch((error) => console.error(error));
+```
+
+If the URL points to an information page, users can open it to download and re-import the script. For updates declared in script metadata, see [Plugin Updates](/en/plugins/update).
+
+---
+
+---
+url: /troubleshooting/macos-damaged.md
+---
+# macOS Reports a Damaged App
+
+macOS may report that SPlayer-Next is damaged or cannot be checked for malicious software. This is usually Gatekeeper blocking an unsigned application downloaded outside the Mac App Store, not file corruption.
+
+## Remove the quarantine attribute
+
+Open Terminal and run:
+
+```bash
+sudo xattr -rd com.apple.quarantine /Applications/SPlayer-Next.app
+```
+
+Enter your administrator password, then open the application again.
+
+To remove all extended attributes instead:
+
+```bash
+sudo xattr -cr /Applications/SPlayer-Next.app
+```
+
+You can also Control-click the app in Finder, choose **Open**, and confirm. This may need to be repeated.
+
+## Apple Silicon
+
+On an M-series Mac, prefer the ARM64 package. The x64 build may require Rosetta 2:
+
+```bash
+softwareupdate --install-rosetta --agree-to-license
+```
+
+## If it still fails
+
+```bash
+rm -rf /Applications/SPlayer-Next.app
+rm -rf ~/Library/Application\ Support/SPlayer-Next
+```
+
+Download a fresh copy from [GitHub Releases](https://github.com/SPlayer-Dev/SPlayer-Next/releases), remove the quarantine attribute, and try again.
+
+---
+
+---
+url: /mcp.md
+---
+# MCP Interface
+
+SPlayer-Next includes a [Model Context Protocol](https://modelcontextprotocol.io/) service that lets MCP clients inspect playback, search the local library, and control the player.
+
+## Connection
+
+MCP is disabled by default. Enable **Settings → AI Integration → MCP**, then use the port and connection key shown in Settings.
+
+* **Transport:** Streamable HTTP
+* **URL:** `http://127.0.0.1:<port>/mcp`
+* **Default port:** `14559`
+* **Session mode:** Stateful JSON responses; idle sessions are released automatically
+
+```json
+{
+  "mcpServers": {
+    "splayer-next": {
+      "type": "http",
+      "url": "http://127.0.0.1:14559/mcp",
+      "headers": {
+        "X-MCP-Key": "connection key shown in Settings"
+      }
+    }
+  }
+}
+```
+
+Client configuration fields vary. Keep SPlayer-Next running while the client is connected.
+
+## Tools
+
+| Tool                            | Parameters                             | Description                                                       |
+| ------------------------------- | -------------------------------------- | ----------------------------------------------------------------- |
+| `get_playback_status`           | —                                      | Playback state, queue index, position, volume, and modes          |
+| `get_now_playing`               | —                                      | Lightweight current-track snapshot without full lyrics            |
+| `get_queue`                     | `offset?`, `limit?`                    | Read the current playback queue; defaults to 50 tracks, up to 100 |
+| `play` / `pause` / `stop`       | —                                      | Playback control                                                  |
+| `next_track` / `previous_track` | —                                      | Change track                                                      |
+| `toggle_like`                   | —                                      | Toggle like state of the current track                            |
+| `seek`                          | `positionMs`                           | Seek to a millisecond position                                    |
+| `set_volume`                    | `volume`                               | Set volume from `0` to `1`                                        |
+| `set_play_mode`                 | `repeat?`, `shuffle?`                  | Configure repeat and shuffle                                      |
+| `play_track`                    | `track`                                | Request playback with a complete Track from search results        |
+| `add_to_queue`                  | `tracks`, `position?`                  | Add 1–50 complete Tracks at `next` or `end`                       |
+| `search_library`                | `query`, `limit?`                      | Search the local library; default 20, max 100                     |
+| `search_online_songs`           | `platform`, `query`, `page?`, `limit?` | Search online sources; max 50 per page                            |
+| `get_random_tracks`             | `limit?`                               | Random tracks; default 10, max 50                                 |
+| `list_albums`                   | `limit?`                               | Album summaries; default 50, max 100                              |
+| `list_artists`                  | `limit?`                               | Artist summaries; default 50, max 100                             |
+
+## Playback status
+
+`get_playback_status` returns the playback state, position, duration, volume, modes, and `currentIndex`. The index is zero-based within the entire queue, or -1 when no queue item is selected. Use it as the reference offset when calling `get_queue` to read nearby tracks.
+
+## Playback queue
+
+Call `get_queue` with optional `offset` (default `0`) and `limit` (default `50`, from 1 to 100). The response contains `tracks`, `total`, `currentIndex`, and `offset`. `currentIndex` is the zero-based index of the current track in the entire queue, or `-1` when no queue item is selected. Results follow the player queue order; an offset beyond the queue returns an empty `tracks` array.
+
+```json
+{ "offset": 0, "limit": 20 }
+```
+
+The tool returns an error if the main window is unavailable or does not respond.
+
+## Resources
+
+| URI                         | Description                        |
+| --------------------------- | ---------------------------------- |
+| `splayer://now-playing`     | Lightweight current-track snapshot |
+| `splayer://library/summary` | Track, album, and artist counts    |
+
+## Debugging with MCP Inspector
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+Choose Streamable HTTP and enter `http://127.0.0.1:14559/mcp`. If it cannot connect, check the MCP switch, port, and connection key in Settings.
+
+---
+
+---
+url: /native.md
+---
+# Native Modules
+
+Performance-sensitive features are implemented in **Rust**, compiled with [NAPI-RS](https://napi.rs/) into Node native addons, and loaded on demand by the main process. All modules live under `native/`.
+
+## Modules
+
+| Module              | Responsibility                                                     |
+| ------------------- | ------------------------------------------------------------------ |
+| `audio-engine`      | FFmpeg decoding, rodio playback, FFT, and cover extraction         |
+| `media-ctrl`        | Windows SMTC, Linux MPRIS, macOS Now Playing, and Discord RPC      |
+| `taskbar-lyric`     | Windows taskbar lyric rendering                                    |
+| `taskbar-thumbnail` | Replaces Windows taskbar thumbnail and Peek preview with album art |
+
+### audio-engine
+
+* Decodes MP3, FLAC, WAV, AAC, OGG, APE, and more through `ffmpeg_audio`.
+* Outputs through rodio with fades, speed/pitch control, loudness normalization, and an equalizer.
+* Produces realtime FFT data for visualizations and lyric motion.
+* Extracts cover thumbnails while decoding.
+* Streams remote audio through `ffmpeg_audio::HttpAudioSource`. `HttpCancelHandle` supports immediate cancellation and seek reset, while `reqwest` and `rustls` handle TLS without system FFmpeg dependencies.
+
+### media-ctrl
+
+Provides system media controls on Windows, Linux, and macOS, plus Discord Rich Presence.
+
+### taskbar-lyric
+
+Renders lyrics in the Windows taskbar and adapts to theme and taskbar state.
+
+### taskbar-thumbnail
+
+Uses DWM iconic representation on Windows to replace the taskbar hover thumbnail and full-size Peek preview with album artwork.
+
+## Building
+
+Install the **Rust toolchain** through [rustup](https://rustup.rs/). `pnpm dev` and `pnpm build` compile native modules automatically.
+
+```bash
+pnpm build:native
+pnpm build:native --dev
+```
+
+NAPI-RS generates each module's `index.d.ts`. The main process imports them through aliases:
+
+```text
+@splayer/audio-engine      → native/audio-engine
+@splayer/media-ctrl        → native/media-ctrl
+@splayer/taskbar-lyric     → native/taskbar-lyric
+@splayer/taskbar-thumbnail → native/taskbar-thumbnail
+```
+
+::: tip Skipping native builds
+For renderer-only work, set `SKIP_NATIVE_BUILD=true`:
+
+```bash
+SKIP_NATIVE_BUILD=true pnpm dev
+```
+
+:::
+
+::: warning Do not edit generated declarations
+Do not edit `native/*/index.d.ts`. Import native types from `@splayer/*`.
+:::
+
+---
+
+---
+url: /plugins/control.md
+---
+# Playback control
+
+Subscribe to playback events and control the player. Settings, menus, and other shared methods are covered in [Common APIs](/en/plugins/api).
+
+## Quick start
+
+```js
+/**
+ * @name Playback example
+ * @id you.playback-example
+ * @version 1.0.0
+ * @apiLevel 2
+ * @grant control
+ */
+splayer.register({
+  events: ["trackChange"],
+  controls: true,
+});
+splayer.player.on("trackChange", ({ track }) => {
+  if (track) splayer.log.info(track.title);
+});
+splayer.player.setVolume(0.5);
+```
+
+## Registration {#register}
+
+Use [`splayer.register`](/en/plugins/api#register) to declare `events` subscriptions and the `controls` playback-control marker. See [Event types](#event-types) for supported events.
+
+## Playback events {#events}
+
+### Subscribing {#subscribe}
+
+Listens to events declared in `register.events`. Initial snapshots of subscribed events are sent when the plugin becomes ready.
+
+**Call:** `splayer.player.on(kind, handler)`
+
+**API version:** 2
+
+**Permission:** None
+
+**Parameters:**
+
+* `kind` ([PlaybackEventKind](#event-types)): Event to observe.
+* `handler` (`(data) => void`): Callback receiving the payload; multiple handlers can observe the same event.
+
+**Returns:** `void`.
+
+### Event types {#event-types}
+
+Use these four values in the `events` array and as `player.on`’s `kind`:
+
+| `kind`            | Payload                                                           | Description                                                                 |
+| ----------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `trackChange`     | `{ track: Track \| null }`                                        | Current track, or `null`                                                    |
+| `lyricChange`     | `{ lines: LyricLine[] }`                                          | Complete parsed lyrics for the current track                                |
+| `lineChange`      | `{ index: number, position: number }`                             | Lyric line index change; `-1` means no match, `position` is in milliseconds |
+| `playStateChange` | `{ state: "playing" \| "paused" \| "stopped", position: number }` | Playback state change, position in milliseconds                             |
+
+See [Track](/en/types#track) and [LyricLine](/en/types#lyricline) for data structures.
+
+```js
+splayer.register({ events: ["lyricChange", "lineChange"] });
+let lines = [];
+splayer.player.on("lyricChange", (data) => {
+  lines = data.lines;
+});
+splayer.player.on("lineChange", ({ index }) => {
+  const text = lines[index]?.words.map((word) => word.word).join("") ?? "";
+  splayer.log.info(text);
+});
+```
+
+## Playback controls {#playback}
+
+Methods returning `void` are fire-and-forget; invalid parameters are ignored. For ongoing progress updates, use event `position` values.
+
+### Resume playback {#play}
+
+Resumes playback of the current track.
+
+**Call:** `splayer.player.play()`
+
+**API version:** 2
+
+**Permission:** `control`
+
+**Parameters:** None.
+
+**Returns:** `void`.
+
+### Pause playback {#pause}
+
+Pauses the current track.
+
+**Call:** `splayer.player.pause()`
+
+**API version:** 2
+
+**Permission:** `control`
+
+**Parameters:** None.
+
+**Returns:** `void`.
+
+### Next track {#next}
+
+Switches to the next track in the queue.
+
+**Call:** `splayer.player.next()`
+
+**API version:** 2
+
+**Permission:** `control`
+
+**Parameters:** None.
+
+**Returns:** `void`.
+
+### Previous track {#prev}
+
+Switches to the previous track in the queue.
+
+**Call:** `splayer.player.prev()`
+
+**API version:** 2
+
+**Permission:** `control`
+
+**Parameters:** None.
+
+**Returns:** `void`.
+
+### Seek {#seek}
+
+Seeks to the specified playback position.
+
+**Call:** `splayer.player.seek(positionMs)`
+
+**API version:** 2
+
+**Permission:** `control`
+
+**Parameters:**
+
+* `positionMs` (`number`): Non-negative playback position in milliseconds.
+
+**Returns:** `void`.
+
+### Set volume {#volume}
+
+Adjusts the player volume.
+
+**Call:** `splayer.player.setVolume(volume)`
+
+**API version:** 2
+
+**Permission:** `control`
+
+**Parameters:**
+
+* `volume` (`number`): Volume from 0 to 1.
+
+**Returns:** `void`.
+
+### Read position {#position}
+
+Reads the current playback position in milliseconds.
+
+**Call:** `splayer.player.getPosition()`
+
+**API version:** 2
+
+**Permission:** `control`
+
+**Parameters:** None.
+
+**Returns:** `Promise<number>`.
+
+### Stop playback {#stop}
+
+Stops playback of the current track.
+
+**Call:** `splayer.player.stop()`
+
+**API version:** 4
+
+**Permission:** `control`
+
+**Parameters:** None.
+
+**Returns:** `Promise<void>`.
+
+::: code-group
+
+```js [Play and pause]
+splayer.player.play();
+splayer.player.pause();
+```
+
+```js [Change tracks]
+splayer.player.next();
+splayer.player.prev();
+```
+
+```js [Position and volume]
+splayer.player.seek(30000);
+splayer.player.setVolume(0.5);
+const position = await splayer.player.getPosition();
+```
+
+```js [Stop]
+await splayer.player.stop();
+```
+
+:::
+
+### Play a track {#play-track}
+
+Requests playback of a track.
+
+**Call:** `splayer.player.playTrack(track)`
+
+**API version:** 4
+
+**Permission:** `control`
+
+**Parameters:**
+
+* `track` ([Track](/en/types#track)): Complete track to play, from search results or a playback event.
+
+**Returns:** `Promise<{ id: string; source: Track["source"] }>`. Resolution confirms the request was sent; observe [playback events](#events) for the actual state.
+
+```js
+/**
+ * @name Search and play
+ * @id you.search-and-play
+ * @version 1.0.0
+ * @apiLevel 4
+ * @grant network control
+ */
+splayer.register({ controls: true });
+async function playFirst(query) {
+  const { tracks } = await splayer.music.searchOnline({ platform: "netease", query, limit: 1 });
+  if (tracks.length) await splayer.player.playTrack(tracks[0]);
+}
+playFirst("demo").catch((error) => splayer.log.error(error));
+```
+
+### Add to queue {#queue}
+
+Adds tracks to the playback queue.
+
+**Call:** `splayer.player.addToQueue(tracks, position?)`
+
+**API version:** 4
+
+**Permission:** `control`
+
+**Parameters:**
+
+* `tracks` (`Track[]`): 1–50 complete track objects
+* `position` (`"next" | "end"`): Optional; default `next` (after the current track), or `end`
+
+**Returns:** `Promise<{ count: number }>`, with the number of tracks submitted.
+
+```js
+const { tracks } = await splayer.music.searchLibrary("demo", 10);
+if (tracks.length) await splayer.player.addToQueue(tracks, "end");
+```
+
+This example also uses `music.searchLibrary`, which requires `library`.
+
+### Playback modes {#play-mode}
+
+Sets playback modes. Supply at least one field; omitted fields remain unchanged.
+
+**Call:** `splayer.player.setPlayMode(mode)`
+
+**API version:** 4
+
+**Permission:** `control`
+
+**Parameters:**
+
+* `mode.repeat` (`"list" | "one"`): Optional list or single-track repeat
+* `mode.shuffle` (`"on" | "off"`): Optional shuffle switch
+
+**Returns:** `Promise<void>`.
+
+```js
+await splayer.player.setPlayMode({ repeat: "list", shuffle: "on" });
+```
+
+## Status queries {#queries}
+
+### Playback status {#status}
+
+Reads playback status. No parameters.
+
+**Call:** `splayer.player.getStatus()`
+
+**API version:** 4
+
+**Permission:** `control`
+
+**Returns:** `Promise<PlaybackStatusSnapshot>`.
+
+| Field                       | Type              | Description                                                                     |
+| --------------------------- | ----------------- | ------------------------------------------------------------------------------- |
+| `state`                     | `PlayerState`     | `idle`, `loading`, `playing`, `paused`, or `stopped`                            |
+| `positionMs` / `durationMs` | `number`          | Position / duration in milliseconds                                             |
+| `volume`                    | `number`          | Volume, 0–1                                                                     |
+| `isFinished`                | `boolean`         | Whether playback has finished                                                   |
+| `currentIndex`              | `number`          | Zero-based index in the entire queue; -1 when no queue item is selected. API 5+ |
+| `repeat`                    | `"list" \| "one"` | Repeat mode                                                                     |
+| `shuffle`                   | `"on" \| "off"`   | Shuffle mode                                                                    |
+
+```js
+const status = await splayer.player.getStatus();
+splayer.log.info(status.state, status.positionMs);
+```
+
+### Playback queue {#get-queue}
+
+Read the queue in its current playback order, including the shuffled order when shuffle is on.
+
+**Call:** `splayer.player.getQueue(options?)`
+
+**API version:** 5
+
+**Permission:** `control`
+
+**Parameters:**
+
+* `options.offset` (`number`): Optional, zero-based queue offset; defaults to `0`
+* `options.limit` (`number`): Optional, number of tracks to return, from 1 to 100; defaults to `50`
+
+**Returns:** `Promise<PlaybackQueueSnapshot>`.
+
+| Field          | Type      | Description                                                                                    |
+| -------------- | --------- | ---------------------------------------------------------------------------------------------- |
+| `tracks`       | `Track[]` | Tracks in this page; see [Track](/en/types#track)                                              |
+| `total`        | `number`  | Total tracks in the queue                                                                      |
+| `currentIndex` | `number`  | Zero-based index of the current track in the entire queue; `-1` when no queue item is selected |
+| `offset`       | `number`  | Queue offset used for this request                                                             |
+
+```js
+const status = await splayer.player.getStatus();
+const queue = await splayer.player.getQueue({
+  offset: Math.max(0, status.currentIndex - 10),
+  limit: 21,
+});
+splayer.log.info(queue.tracks, queue.currentIndex, queue.total);
+```
+
+An offset beyond the queue returns an empty `tracks` array. Each call reads the queue at that moment. The Promise rejects if the main window is unavailable or does not respond.
+
+### Current track {#now-playing}
+
+Reads a lightweight current-track snapshot without full lyrics. No parameters.
+
+**Call:** `splayer.player.getNowPlaying()`
+
+**API version:** 4
+
+**Permission:** `control`
+
+**Returns:** A Promise containing the following fields.
+
+| Field            | Type            | Description                                 |
+| ---------------- | --------------- | ------------------------------------------- |
+| `track`          | `Track \| null` | Current track                               |
+| `position`       | `number`        | Position in milliseconds                    |
+| `state`          | `PlayerState`   | Playback state, as in `getStatus.state`     |
+| `playing`        | `boolean`       | Whether playback is active                  |
+| `speed`          | `number`        | Playback speed multiplier                   |
+| `lyricOffsetMs`  | `number`        | Lyric offset in milliseconds                |
+| `lyricAvailable` | `boolean`       | Whether lyrics are available                |
+| `lyricLineCount` | `number`        | Number of lyric lines                       |
+| `sendTimestamp`  | `number`        | Position snapshot timestamp in milliseconds |
+
+```js
+const now = await splayer.player.getNowPlaying();
+splayer.log.info(now.track?.title, now.position);
+```
+
+---
+
+---
+url: /plugins/changelog.md
+---
+# Plugin API Levels
+
+## Choosing a level {#choosing}
+
+The current host API level is **5**. `@apiLevel` declares the minimum level required by a plugin; `splayer.apiLevel` reports the running host's level. Higher levels include earlier capabilities. A requirement above the host level fails with `PLUGIN_API_LEVEL_MISMATCH`.
+
+`@version` and `@changelog` describe an individual plugin's releases; see [Plugin updates](/en/plugins/update).
+
+## Capability history {#history}
+
+| Level | Introduced capabilities                                                                                                                                                                                                                                                                    |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1     | Source registration; `musicUrl`, `musicSearch`, `musicLyric`, `musicPic` handlers; `request`, `storage`, `log`, `getSetting`, and `utils`                                                                                                                                                  |
+| 2     | Playback control; playback event subscriptions; `play`, `pause`, `next`, `prev`, `seek`, `setVolume`, `getPosition`; settings declarations and `onSettingChange`; track menus and `menuClick`                                                                                              |
+| 3     | `musicComment` handler for paginated comments                                                                                                                                                                                                                                              |
+| 4     | `music.searchOnline`, `music.searchLibrary`; `player.playTrack`, `addToQueue`, `stop`, `setPlayMode`, `getStatus`, `getNowPlaying`; `api.call`, `notify`; `library` and `api` permissions, user-managed permissions                                                                        |
+| 5     | `player.getQueue`; `player.getStatus` includes `currentIndex`; Independent source search, playback, and queue recovery; `cover` in search candidates, `total` / `hasMore` in results; plugin source information in `Track`, with lyrics and covers fetched directly from the owning plugin |
+
+---
+
+---
+url: /plugins/development.md
+---
+# Plugin Development
+
+Plugins are distributed as single JavaScript files that call the injected `splayer` object. No Electron or Vue project setup is required.
+
+## Your first plugin
+
+Save the following as `track-log.js` and install it through **Settings → Plugin Management → Local import**. Switching tracks writes the track title to the application log.
+
+```js
+/**
+ * @name Track log
+ * @id you.track-log
+ * @version 1.0.0
+ * @description Log the current track
+ * @apiLevel 2
+ */
+splayer.register({ events: ["trackChange"] });
+splayer.player.on("trackChange", ({ track }) => {
+  if (track) splayer.log.info(track.title);
+});
+```
+
+Re-import the file after editing to update the plugin. Keep `@id` unchanged and increase `@version` for each release.
+
+## Choosing capabilities
+
+One plugin can provide sources, subscribe to playback events, control playback, declare settings, and add menus. Select APIs by function.
+
+| Guide                                      | Purpose                                                                 |
+| ------------------------------------------ | ----------------------------------------------------------------------- |
+| [Overview and Architecture](/en/plugins/)  | Manifest, runtime, lifecycle, permissions, and debugging                |
+| [Plugin API Levels](/en/plugins/changelog) | Choose `@apiLevel` and review API evolution                             |
+| [Common APIs](/en/plugins/api)             | Search, platform APIs, network, storage, settings, and menus            |
+| [Source Resolution](/en/plugins/source)    | Independent catalog search, playback URLs, lyrics, covers, and comments |
+| [Playback Control](/en/plugins/control)    | Subscribe to events and control playback, queues, and modes             |
+| [Plugin Updates](/en/plugins/update)       | Publish releases and update URLs                                        |
+| [LX Compatibility](/en/plugins/lx)         | Integrate existing LX scripts                                           |
+| [Type Reference](/en/types)                | Track, artist, lyric, and comment structures                            |
+
+Set `@apiLevel` to the minimum level required by the methods you use. Each method documents its API version and permissions. Declare required permissions through `@grant` in the script header.
+
+## Development workflow
+
+### Writing the script
+
+Declare plugin metadata, then register capabilities and handlers. Keep network requests and search asynchronous. Record results and errors with `splayer.log`. See [Runtime](/en/plugins/#runtime) for the script environment.
+
+### Local verification
+
+Import the script and confirm its state is Ready before triggering its behavior. Switch tracks or pause playback to check events; play a supported source to check resolution; use the plugin card and track menus to check settings and menu actions.
+
+For an independent source, start from the [complete example](/en/plugins/source#quick-start). Verify search and pagination, playback and queue insertion, then queue recovery after restarting the app. Check lyrics and missing-cover resolution. Disabling the plugin should keep queued tracks and report that the source is unavailable.
+
+Logs are stored under `{userData}/app-data/logs/`. Check arguments, permissions, and business responses when a call fails. See [Debugging](/en/plugins/#debugging).
+
+### Publishing updates
+
+Keep the plugin ID stable, provide a script URL with `@updateUrl`, and update the version and release notes. See [Publishing](/en/plugins/#publishing) for submitting to the market.
+
+## Agent assistance
+
+### Providing context
+
+Have your Agent read the documentation before generating or modifying a plugin. Give it these links:
+
+* [Documentation index](/llms.txt): Choose Markdown references by topic.
+* [Full documentation](/llms-full.txt): The full Markdown documentation bundle.
+
+These resources are generated from the English Markdown sources on every documentation build.
+
+### Describing requirements
+
+Specify behavior, triggers, settings, and any services the plugin needs. For example:
+
+```text
+Read https://splayer-next.imsyy.top/llms.txt and the relevant documentation,
+then develop a SPlayer-Next plugin.
+
+Behavior: Log the title on track changes, with a plugin setting to disable logging.
+Plugin ID: you.track-log
+Deliverables: One importable .js file and local verification steps.
+
+Choose API levels and permissions from the current documentation.
+Use the existing Track structure.
+```
+
+---
+
+---
+url: /plugins.md
+---
+# Plugin overview and architecture
+
+Plugins are JavaScript files that use the injected `splayer` object to extend SPlayer-Next.
+
+| Guide                                         | Contents                                                                                    |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| [Plugin Development](/en/plugins/development) | First plugin, development workflow, and Agent resources                                     |
+| [Common APIs](/en/plugins/api)                | HTTP requests, music search, platform APIs, notifications, storage, settings, and utilities |
+| [Source resolution](/en/plugins/source)       | Independent catalog search, playback URLs, lyrics, covers, and comments                     |
+| [Playback control](/en/plugins/control)       | Playback events, player controls, queues, and play modes                                    |
+| [Plugin API Levels](/en/plugins/changelog)    | Capabilities introduced at each API level                                                   |
+| [Plugin updates](/en/plugins/update)          | Version metadata and update delivery                                                        |
+| [LX Compatibility](/en/plugins/lx)            | Importing LX scripts, supported APIs, and update alerts                                     |
+
+For installation and permission settings, see [Using Plugins](/en/plugins-usage).
+
+## Architecture
+
+### Process model
+
+All enabled plugins share a dedicated Electron utility process, with a separate `node:vm` context for each plugin. The main process manages plugins, checks permissions, and handles network requests, storage, platform APIs, and playback control. Plugins call these services through `splayer`; messages are routed by plugin ID.
+
+```text
+Application UI
+    ↕ IPC
+Main process
+    ├─ Plugin registry, permissions, and lifecycle
+    ├─ Playback, platform APIs, network, and storage
+    ↕ Messages routed by plugin ID
+Plugin host process
+    ├─ Plugin A: vm context, handlers, timers
+    └─ Plugin B: vm context, handlers, timers
+```
+
+Plugins execute outside the UI thread but share the host event loop. Blocking code affects other plugins, and a host exit requires all enabled plugins to reload. `splayer.storage` scopes data by plugin ID; `node:vm` does not provide a security boundary against malicious code.
+
+### Interaction flow
+
+The host initiates source requests. The search page calls the selected source's search handler and converts results into tracks; the player then calls URL, lyric, and cover handlers. Independent sources are routed using the plugin ID and source key saved in the track. Built-in sources follow plugin priority. Network and storage calls made by handlers run in the main process.
+
+```text
+Search page → Source search handler → Track → Playback queue
+Player → Track source handler → Playback URL / metadata
+```
+
+The application pushes track, lyric, and playback changes to plugins subscribed to those events. Playback commands from plugins are checked in the main process and forwarded to the player.
+
+```text
+Playback state change → Subscribed plugin callbacks
+Plugin playback call → Main-process validation → Player → State events
+```
+
+### Lifecycle
+
+```text
+Install → Parse manifest → Enable → Create context → Execute and register → Ready
+Disable → Clear handlers and timers → Dispose plugin context
+Uninstall → Stop plugin → Delete script and private data
+Host exit → Restart host → Reload enabled plugins
+```
+
+| State      | Meaning                                                             |
+| ---------- | ------------------------------------------------------------------- |
+| `unloaded` | Installed but not loaded                                            |
+| `loading`  | Starting or waiting to reload                                       |
+| `ready`    | Available to handle requests                                        |
+| `error`    | Load failure or exhausted host restart attempts, with error details |
+| `disabled` | Disabled by the user                                                |
+
+Disabling one plugin does not restart the host or other plugins. If the host crashes or becomes unresponsive, the application retries after 2, 8, and 30 seconds, then marks plugins as `error` if retries are exhausted.
+
+### Runtime
+
+The host injects `splayer`, `Buffer`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`, promises, microtasks, timers, and `console`. Node module imports, `require`, DOM, and Electron APIs are not provided.
+
+| Limit                              | Value                   |
+| ---------------------------------- | ----------------------- |
+| Host startup / plugin load timeout | 10 seconds each         |
+| Top-level synchronous execution    | 10 seconds              |
+| Default / maximum request timeout  | 15 / 60 seconds         |
+| Remote script import size          | 9,000,000 bytes maximum |
+
+Register capabilities and handlers during initialization. Keep network requests and other slow work asynchronous.
+
+## Manifest
+
+Declare metadata in a leading JSDoc comment:
+
+```js
+/**
+ * @name Example
+ * @id you.example
+ * @version 1.0.0
+ * @description Example plugin
+ * @author you
+ * @apiLevel 2
+ */
+splayer.register({ events: ["trackChange"] });
+splayer.player.on("trackChange", ({ track }) => {
+  if (track) splayer.log.info(track.title);
+});
+```
+
+Save the file as `example.js` and use **Settings → Plugin Management → Local import**.
+
+| Field          | Description                                                                                                                  |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `@name`        | Display name; generated from the script if omitted                                                                           |
+| `@id`          | Stable plugin identity, such as `you.example`; derived from the name if omitted                                              |
+| `@version`     | Plugin version; defaults to `0.0.0`                                                                                          |
+| `@description` | Short description                                                                                                            |
+| `@author`      | Author                                                                                                                       |
+| `@homepage`    | Homepage URL                                                                                                                 |
+| `@apiLevel`    | Minimum host API level required; defaults to `1`. See [Plugin API Levels](/en/plugins/changelog) for capability requirements |
+| `@grant`       | Requested permissions, separated by spaces or commas                                                                         |
+| `@updateUrl`   | Latest script URL; see [Plugin updates](/en/plugins/update)                                                                  |
+| `@changelog`   | Plugin release notes                                                                                                         |
+
+Declare `@name`, `@id`, and `@version` explicitly. Keep `@id` stable across releases: importing the same identity replaces the installed script.
+
+## Permissions
+
+Declare required permissions in the header, for example `@grant network control`. Declared permissions are enabled by default; users can turn them off in plugin details. `network` is included by default.
+
+| Permission | Methods                                                         |
+| ---------- | --------------------------------------------------------------- |
+| `network`  | `request`, `music.searchOnline`                                 |
+| `control`  | Player commands and queries; `player.on` requires no permission |
+| `ui`       | Track menus, `notify`                                           |
+| `library`  | `music.searchLibrary`                                           |
+| `api`      | `api.call`, using the application's current account session     |
+
+## Data storage
+
+```text
+{userData}/app-data/plugins/
+├─ scripts/        Installed scripts
+├─ data/           Private data scoped by plugin ID
+└─ manifest.json   Installed plugin metadata
+```
+
+Permission choices, enabled state, settings, and priority are stored in the application configuration. Copy the complete `app-data` directory when moving a portable installation.
+
+## Debugging
+
+Use `splayer.log` or `console` to write to the application log under `{userData}/app-data/logs/`. Re-import the modified script to reload it.
+
+Promise-based calls reject on permission or parameter errors. Platform API business responses are described under [api.call](/en/plugins/api#platform-api). Legacy player methods returning `void` do not report failures to the caller.
+
+| Error code                  | Meaning                                    |
+| --------------------------- | ------------------------------------------ |
+| `PLUGIN_PERMISSION_DENIED`  | Required permission is unavailable         |
+| `PLUGIN_API_LEVEL_MISMATCH` | The plugin requires a newer host API level |
+| `PLUGIN_INVALID_MANIFEST`   | Invalid header metadata                    |
+| `PLUGIN_SCRIPT_ERROR`       | Script syntax or execution error           |
+| `PLUGIN_LOAD_TIMEOUT`       | Plugin initialization timed out            |
+| `PLUGIN_ACTION_UNSUPPORTED` | No handler for the requested action        |
+| `PLUGIN_HANDLER_ERROR`      | An action handler threw an error           |
+| `PLUGIN_REQUEST_TIMEOUT`    | Request timed out                          |
+| `PLUGIN_CANCELLED`          | Request cancelled                          |
+| `PLUGIN_NETWORK_ERROR`      | Network request failed                     |
+| `PLUGIN_URL_NOT_ALLOWED`    | Unsupported URL scheme                     |
+| `PLUGIN_NOT_READY`          | Plugin is not ready                        |
+| `PLUGIN_NOT_FOUND`          | Plugin is not installed                    |
+| `PLUGIN_DISABLED`           | Plugin is disabled                         |
+| `PLUGIN_WORKER_CRASHED`     | Plugin host process exited                 |
+| `PLUGIN_UNKNOWN`            | Other failure; inspect the error message   |
+
+## Publishing
+
+Submit your script through the New Plugin or Update Plugin issue template in [SPlayer-Dev/plugins](https://github.com/SPlayer-Dev/plugins). After validation and maintainer review, it becomes available in the plugin market.
+
+---
+
+---
+url: /plugins/update.md
+---
+# Plugin updates
+
+Publish updates through `@updateUrl`. The host checks the remote script's `@version` and shows an update on the plugin card. The user chooses when to install it.
+
+## Update metadata
+
+```js
+/**
+ * @name Example
+ * @id you.example
+ * @version 1.1.0
+ * @updateUrl https://example.com/plugins/example.js
+ * @changelog Fix connection issues\nAdd track menu
+ */
+```
+
+| Field        | Description                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------- |
+| `@updateUrl` | Stable HTTPS URL for the latest raw `.js` file; local testing allows `http://localhost` or `http://127.0.0.1` |
+| `@version`   | Numeric dotted version, increased for each release                                                            |
+| `@changelog` | New release notes; use literal `\n` for line breaks                                                           |
+
+Updates require no plugin method call or additional permission. These fields describe a plugin's releases; host capability changes are recorded in [Plugin API Levels](/en/plugins/changelog).
+
+## Checking and installing
+
+Checks run at application startup and can be triggered from the plugin card. Plugins without `@updateUrl` are not checked. Release notes come from the remote script.
+
+Installing an update replaces and reloads the plugin while preserving enabled state, permission choices, settings, private storage, and priority. Keep `@id` unchanged; when `@id` is omitted, keep the name unchanged too.
+
+Re-importing a script with the same ID also replaces the installed version.
+
+LX script update alerts are described in [LX Compatibility](/en/plugins/lx#update-alert).
+
+---
+
+---
+url: /plugins/source.md
+---
+# Source resolution
+
+Provide an independent catalog with search and playback, or add playback URLs, lyrics, covers, and comments for existing tracks. HTTP requests, storage, and utilities are covered in [Common APIs](/en/plugins/api).
+
+## Sources and routing
+
+### Independent sources {#independent}
+
+A source declaring `musicSearch` appears under **Plugins** on the search page while its plugin is enabled and ready. Choose a source from the dropdown to search songs; other categories show the existing empty state. Declare `musicUrl` to play tracks from that source. Lyrics and covers also come from the owning plugin.
+
+The host converts search candidates into [Track](/en/types#track) objects, retaining the plugin ID, source key, and candidate data. The queue saves this information so playback can request a fresh URL from the same plugin after an application restart. Keep plugin IDs, source keys, and track IDs stable across updates.
+
+Disabling or uninstalling the plugin keeps its tracks in the queue, but makes them unavailable for playback. Enable or reinstall the same plugin to use them again.
+
+### Built-in sources {#builtin}
+
+Use the following source keys to resolve built-in sources. Playback URL resolution follows the user's plugin priority; the first valid result is used.
+
+| Track platform identifier | Source key |
+| ------------------------- | ---------- |
+| `netease`                 | `wy`       |
+| `qqmusic`                 | `tx`       |
+| `kugou`                   | `kg`       |
+
+## Quick start
+
+This plugin provides a searchable catalog. Save it as a `.js` file, import it through Plugin Management, and search for “Example”.
+
+```js
+/**
+ * @name Example library
+ * @id you.example-library
+ * @version 1.0.0
+ * @apiLevel 5
+ */
+const catalog = [
+  {
+    id: "demo-1",
+    name: "Example song",
+    singer: "Example artist",
+    album: "Example album",
+    durationMs: 180000,
+  },
+];
+splayer.register({
+  sources: {
+    example: {
+      name: "Example library",
+      actions: ["musicSearch", "musicUrl", "musicLyric", "musicPic"],
+      qualities: ["hq"],
+    },
+  },
+});
+splayer.on("musicSearch", async ({ keyword, page = 1, limit = 20 }) => {
+  const matches = catalog.filter((song) =>
+    (song.name + " " + song.singer).toLowerCase().includes(keyword.toLowerCase()),
+  );
+  return { list: matches.slice((page - 1) * limit, page * limit), total: matches.length };
+});
+splayer.on("musicUrl", async ({ musicInfo }) => ({
+  url: "https://media.example.com/" + encodeURIComponent(musicInfo.id) + ".mp3",
+  quality: "hq",
+}));
+splayer.on("musicLyric", async () => ({ lyric: "[00:00.00]Example lyrics" }));
+splayer.on("musicPic", async ({ musicInfo }) => ({
+  url: "https://media.example.com/" + encodeURIComponent(musicInfo.id) + ".jpg",
+}));
+```
+
+The media addresses are placeholders. Replace them with your own audio and cover URLs before playing. For a remote catalog, replace `musicSearch` with a service request returning the same candidate structure; see [Search tracks](#musicsearch).
+
+## Source registration {#register}
+
+Declares source capabilities during initialization.
+
+**Call:** `splayer.register(args)`
+
+**API version:** 1; independent source search and playback require 5.
+
+**Permission:** None
+
+**Parameters:**
+
+* `args.sources` (`Record<string, SourceCapability>`): Source capabilities indexed by a source key within the plugin
+* `args.sources[key].name` (`string`): Required display name
+* `args.sources[key].actions` (`PluginAction[]`): Required; choose from [supported actions](#actions)
+* `args.sources[key].qualities` ([Quality\[\]](#qualities)): Optional supported qualities
+
+**Returns:** `void`. Multiple sources share each action handler; dispatch using the request's `source`.
+
+### Supported actions {#actions}
+
+Register a matching handler with `splayer.on` for each action.
+
+| Action                          | Purpose           | Minimum level |
+| ------------------------------- | ----------------- | ------------- |
+| [`musicUrl`](#musicurl)         | Playback URL      | 1             |
+| [`musicSearch`](#musicsearch)   | Search candidates | 1             |
+| [`musicLyric`](#musiclyric)     | Fetch lyrics      | 1             |
+| [`musicPic`](#musicpic)         | Fetch covers      | 1             |
+| [`musicComment`](#musiccomment) | Fetch comments    | 3             |
+
+### Quality levels {#qualities}
+
+| `Quality`  | Meaning                                                               |
+| ---------- | --------------------------------------------------------------------- |
+| `hi-res`   | High-resolution lossless, sample rate ≥ 96 kHz and bit depth ≥ 24 bit |
+| `lossless` | Lossless                                                              |
+| `hq`       | Lossy, bitrate ≥ 320 kbps                                             |
+| `sq`       | Lossy, bitrate ≥ 192 kbps                                             |
+| `lq`       | Lossy, bitrate < 192 kbps                                             |
+
+## Source resolution {#resolution}
+
+Register handlers with `splayer.on(action, handler)`, which returns `void`. `action` is the action name; `handler: (req) => Promise<res>` receives a host request and returns a result. Registering the same action again replaces its handler. Registration requires no permission; methods called inside a handler retain their own requirements.
+
+`musicUrl` has a 20-second timeout; other source actions have 15 seconds. Throw when no result is available. Built-in source resolution can try another plugin; independent source playback calls only the owning plugin.
+
+### Playback URL {#musicurl}
+
+Provides a playable URL.
+
+**Call:** `splayer.on("musicUrl", handler)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `source` (`string`): Requested source key
+
+* `quality` (`Quality`): Requested quality
+
+* `musicInfo` (`object`): For independent sources, the original search candidate plus `songmid` as an alias of `id`. Built-in sources receive the fields below
+
+* `musicInfo.songmid / id / songId` (`string`): Aliases for the platform track ID
+
+* `musicInfo.name` (`string`): Title
+
+* `musicInfo.singer` (`string`): Artist names joined with `/`
+
+* `musicInfo.source` (`string`): Source key
+
+* `musicInfo.interval` (`string | null`): Duration as `mm:ss`, or `null`
+
+* `musicInfo.img` (`string | null`): Cover URL
+
+* `musicInfo.hash` (`string`): Optional track hash for sources that use one
+
+* `musicInfo.albumId / albumName` (`string`): Album ID / name, empty when unknown
+
+* `musicInfo.meta` (`object`): Additional album, cover, and other metadata
+
+**Returns:** `Promise<{ url: string; quality?: Quality; expire?: number }>`.
+
+| Result field | Type      | Description                                       |
+| ------------ | --------- | ------------------------------------------------- |
+| `url`        | `string`  | Required non-empty playback URL                   |
+| `quality`    | `Quality` | Optional actual quality                           |
+| `expire`     | `number`  | Optional URL expiration timestamp in milliseconds |
+
+See [Quick start](#quick-start) for a call example. If the requested quality is unavailable, return a lower quality and identify it in `quality`.
+
+### Search tracks {#musicsearch}
+
+Returns independent source search results, or candidates for matching lyrics, covers, and other metadata.
+
+**Call:** `splayer.on("musicSearch", handler)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `source` (`string`): Source key
+* `keyword` (`string`): The user's search text; usually title and artist for metadata matching
+* `page` (`number`): Optional page number, starting at 1
+* `limit` (`number`): Optional page size, up to 50 for independent source searches
+
+**Returns:** `Promise<{ list: Candidate[]; total?: number; hasMore?: boolean }>`. Return `{ list: [] }` when nothing matches. `total` is the matching result count; `hasMore` indicates whether another page exists. Both are supported from API 5.
+
+For pagination, prefer an explicit `hasMore`, or return `total` when known. If both are omitted, the host assumes another page when the result count reaches `limit`.
+
+| `Candidate` field | Type       | Description                                                      |
+| ----------------- | ---------- | ---------------------------------------------------------------- |
+| `id`              | `string`   | Required source track ID                                         |
+| `name`            | `string`   | Required title                                                   |
+| `singer`          | `string`   | Optional artist                                                  |
+| `album`           | `string`   | Optional album                                                   |
+| `durationMs`      | `number`   | Optional duration in milliseconds, used for display and matching |
+| `cover`           | `string`   | Optional cover URL, added in API 5                               |
+| Other fields      | JSON value | Passed unchanged to subsequent handlers                          |
+
+Independent source candidates are saved with the queue. Each serialized candidate is limited to 8 KiB; oversized or invalid entries are ignored. Retain only identifiers and lightweight fields needed to fetch resources again. Retrieve lyrics, image content, and temporary playback URLs on demand in their handlers.
+
+```js
+splayer.on("musicSearch", async ({ keyword, page = 1, limit = 20 }) => {
+  const query = new URLSearchParams({ keyword, page: String(page), limit: String(limit) });
+  const { body } = await splayer.request("https://api.example.com/search?" + query, {
+    responseType: "json",
+  });
+  return {
+    list: body.songs.map((song) => ({
+      id: String(song.id),
+      name: song.title,
+      singer: song.artist,
+      album: song.album,
+      durationMs: song.durationMs,
+      cover: song.cover,
+    })),
+    hasMore: body.hasMore,
+  };
+});
+```
+
+## Metadata extensions {#metadata-fallback}
+
+### Matching flow {#matching}
+
+Independent source lyrics and covers call the owning plugin directly with the original search candidate as `musicInfo`, without another search. A candidate's `cover` is used directly; `musicPic` is called only when no cover is available.
+
+To add metadata for other sources, register `musicSearch` and any of `musicLyric`, `musicPic`, or `musicComment`. The host matches candidates by title, artist, album, and duration, then passes the selected candidate as `musicInfo`. A matching platform can use its track ID directly and skip search.
+
+Lyrics fall back to plugins after built-in providers or the streaming server. Cover fallback runs only when a track has no cover. Comment sources appear in the comments view and require both `musicSearch` and `musicComment`.
+
+::: tip Candidate duration
+Provide `durationMs` when available. Candidates differing by more than 20 seconds are excluded when both durations are available.
+:::
+
+```js
+splayer.register({
+  sources: {
+    custom: { name: "Example", actions: ["musicSearch", "musicLyric", "musicPic", "musicComment"] },
+  },
+});
+```
+
+### Fetch lyrics {#musiclyric}
+
+Returns lyrics for a track.
+
+**Call:** `splayer.on("musicLyric", handler)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `source` (`string`): Source key.
+* `musicInfo` (`Candidate`): The original independent source candidate, or a candidate selected by metadata matching.
+
+**Returns:** `Promise<{ lyric: string; tlyric?: string; rlyric?: string; awlyric?: string }>`.
+
+| Result field | Type     | Description                                      |
+| ------------ | -------- | ------------------------------------------------ |
+| `lyric`      | `string` | Required main lyrics, LRC or line text           |
+| `tlyric`     | `string` | Optional translation                             |
+| `rlyric`     | `string` | Optional romanization                            |
+| `awlyric`    | `string` | Optional word-timed lyrics, format auto-detected |
+
+Word-timed `awlyric` takes precedence. For metadata matching, the host tries other candidates when no usable lyrics are returned; independent sources use only their owning plugin.
+
+```js
+splayer.on("musicLyric", async ({ musicInfo }) => {
+  const { body } = await splayer.request(
+    "https://api.example.com/lyric?id=" + encodeURIComponent(musicInfo.id),
+    { responseType: "json" },
+  );
+  return { lyric: body.lyric ?? "", tlyric: body.translation };
+});
+```
+
+### Fetch covers {#musicpic}
+
+Returns a track's cover.
+
+**Call:** `splayer.on("musicPic", handler)`
+
+**API version:** 1
+
+**Permission:** None
+
+**Parameters:**
+
+* `source` (`string`): Source key.
+* `musicInfo` (`Candidate`): The original independent source candidate, or a candidate selected by metadata matching.
+
+**Returns:** `Promise<{ url: string }>`, a direct remote image URL; an empty URL means no result.
+
+```js
+splayer.on("musicPic", async ({ musicInfo }) => {
+  const { body } = await splayer.request(
+    "https://api.example.com/cover?id=" + encodeURIComponent(musicInfo.id),
+    { responseType: "json" },
+  );
+  return { url: body.url ?? "" };
+});
+```
+
+### Fetch comments {#musiccomment}
+
+Returns a page of comments for the matched candidate.
+
+**Call:** `splayer.on("musicComment", handler)`
+
+**API version:** 3
+
+**Permission:** None
+
+**Parameters:**
+
+* `source` (`string`): Source key
+* `musicInfo` (`Candidate`): Matched candidate
+* `type` (`"hot" | "new"`): Popular or latest comments
+* `page` (`number`): Page number, starting at 1
+* `limit` (`number`): Page size
+
+**Returns:** `Promise<{ list: Comment[]; total: number; page: number; limit: number }>`, containing the current page, total count, page number, and page size.
+
+| `Comment` field     | Type        | Description                            |
+| ------------------- | ----------- | -------------------------------------- |
+| `id`                | `string`    | Required comment ID                    |
+| `userName`          | `string`    | Required user name                     |
+| `text`              | `string`    | Required content                       |
+| `userId` / `avatar` | `string`    | Optional user ID / avatar URL          |
+| `time`              | `number`    | Optional timestamp in milliseconds     |
+| `location`          | `string`    | Optional location                      |
+| `likedCount`        | `number`    | Optional like count                    |
+| `images`            | `string[]`  | Optional image URLs                    |
+| `reply`             | `Comment[]` | Optional reply summaries               |
+| `replyTotal`        | `number`    | Optional total reply count             |
+| `hasMoreReply`      | `boolean`   | Optional indication of further replies |
+
+```js
+splayer.on("musicComment", async ({ musicInfo, type, page, limit }) => {
+  const query = new URLSearchParams({
+    id: musicInfo.id,
+    type,
+    page: String(page),
+    limit: String(limit),
+  });
+  const { body } = await splayer.request("https://api.example.com/comments?" + query, {
+    responseType: "json",
+  });
+  return {
+    list: body.comments.map((comment) => ({
+      id: String(comment.id),
+      userName: comment.userName,
+      text: comment.text,
+    })),
+    total: body.total,
+    page,
+    limit,
+  };
+});
+```
+
+## Updates and compatibility
+
+See [Plugin Updates](/en/plugins/update) for releases and [LX Compatibility](/en/plugins/lx) for existing LX scripts.
+
+---
+
+---
+url: /privacy.md
+---
+# SPlayer Next Privacy Policy
+
+**Version: v1.2**\
+**Effective: August 5, 2026**\
+**Last updated: August 12, 2026**
+
+This English translation is provided for convenience. If it differs from the [Chinese policy](/privacy), the Chinese text prevails.
+
+This policy explains how SPlayer Next processes, stores, and protects information when you install and use the application. By using the software, you acknowledge this policy.
+
+## 1. Principles
+
+1. **Data minimization:** Only data needed to provide features, protect the application, and preserve your settings is processed.
+2. **Local first:** Library metadata, playback history, and preferences remain on your device by default.
+3. **Transparency and control:** Local data and optional integrations remain under your control.
+
+## 2. Information processed
+
+### 2.1 Information you provide
+
+* **Third-party credentials:** Server URLs, usernames, passwords, tokens, or API keys entered for services such as Subsonic, Navidrome, Jellyfin, Emby, Last.fm, or a configured AI model. Credentials are encrypted locally through the operating system's secure storage when available. If it is unavailable, streaming passwords and Last.fm session keys fall back to Base64 storage and the application writes a warning to the local log; AI model API keys are refused instead of being saved. Base64 is not encryption. Credentials are not sent to a server controlled by the developers.
+* **Preferences:** Language, theme, shortcuts, audio output, and other settings.
+
+### 2.2 Local runtime and cache data
+
+* Selected music folders, audio metadata, local playlists, lyric caches, and cover thumbnails.
+* Local diagnostic logs. They are not uploaded automatically; you must explicitly provide them when requesting support.
+
+## 3. Purpose
+
+The software processes this information to play and organize media, restore your configuration, and maintain local security and stability. It does not use your data for advertising, profiling, or marketing, and does not sell or rent it.
+
+## 4. Third-party services and extensions
+
+1. **Self-hosted media servers:** Traffic is sent directly from your client to the configured server. You and the server operator are responsible for its security and privacy.
+2. **Plugins and source extensions:** The optional plugin market performs automated checks and maintainer review, but this is not a complete security audit or endorsement. Community plugins can make their own network requests and process data. Review their source, permissions, and origin before use.
+3. **Discord, Last.fm, and similar integrations:** When enabled, the app communicates with the relevant local IPC endpoint or official API. Their own terms and privacy policies apply.
+
+## 5. Storage, retention, and protection
+
+Most data remains in the application's local data directory until you clear it or remove the application data. Sensitive credentials prefer operating-system secure storage. Base64 fallback for streaming and Last.fm is explicitly logged; AI model API keys are not saved when secure storage is unavailable. Network features prefer HTTPS/TLS when the destination supports it.
+
+No system can guarantee absolute security. Protect your device and third-party accounts accordingly.
+
+## 6. Your controls
+
+You can inspect local databases and configuration, update preferences and server connections, clear selected caches, or delete the entire application data directory. Uninstalling the executable may not remove the data directory automatically.
+
+## 7. Children
+
+SPlayer Next is a general-purpose tool and is not designed to collect information from children. Minors should review this policy and use the software with a guardian.
+
+## 8. Policy updates
+
+Updates are published on the official documentation site and may also be mentioned in release notes or in the application. The date above indicates when the latest revision takes effect.
+
+## 9. Contact
+
+* [GitHub Issues](https://github.com/SPlayer-Dev/SPlayer-Next/issues)
+* The contact email published in the official GitHub repository and developer profile
+
+---
+
+---
+url: /agreement.md
+---
+# SPlayer Next User Agreement and Disclaimer
+
+**Version: v1.2**\
+**Effective: May 29, 2026**\
+**Last updated: August 12, 2026**
+
+This English translation is provided for convenience. If it differs from the [Chinese agreement](/agreement), the Chinese text prevails.
+
+SPlayer Next is a free and open-source cross-platform desktop music player. Read this agreement, especially limitations of liability, governing law, and dispute provisions, before downloading or using it. If you do not agree, stop using and delete the software. Minors should review it with a guardian.
+
+## 1. Definitions
+
+* **Developer:** The copyright holders and open-source contributors, including the `SPlayer-Dev` GitHub organization and project author.
+* **User / you:** Any individual or organization that installs or uses the software.
+* **Local content:** Audio stored on your devices or storage you are authorized to access.
+* **Online platform:** A public online music service operated independently by a third party.
+* **Self-hosted media server:** A Subsonic-compatible, Jellyfin, Emby, or similar server you operate or are authorized to access.
+* **Third-party plugin / source:** A community script imported locally or from the network, including compatible LX Music scripts.
+
+## 2. Nature of the software
+
+The software is a client-side tool for decoding, playing, organizing, and managing local audio and, when configured by you, interacting with online platforms, self-hosted servers, or plugins.
+
+It is free software provided without a promise of commercial service, continued maintenance, or support for a particular purpose. Rights to use, copy, modify, and redistribute it are governed by AGPL-3.0.
+
+The software itself does not provide, host, or distribute audio content and does not include online accounts, third-party sources, or copyrighted catalogs. Content and metadata come from your local files, configured services, or plugins, and no warranty is made about them.
+
+## 3. AGPL-3.0 license
+
+SPlayer Next is licensed under the GNU Affero General Public License v3.0. The complete license is in `LICENSE`.
+
+When copying, modifying, or redistributing the software, comply with AGPL-3.0, including preserving notices, providing corresponding source where required, identifying modifications, and not imposing incompatible additional restrictions. If a modified version is offered for remote network interaction, AGPL-3.0 section 13 may require offering its complete corresponding source to those users.
+
+The official source repository is <https://github.com/SPlayer-Dev/SPlayer-Next>. This agreement explains functionality, third-party risks, trademarks, and applicable law; it does not reduce rights granted by AGPL-3.0. If a conflict exists, AGPL-3.0 prevails.
+
+## 4. Scope and acceptable use
+
+You may use, copy, modify, and redistribute the software under AGPL-3.0, including for personal, research, or commercial purposes.
+
+You must not use the software to violate applicable law, infringe third-party rights, bypass access controls or technical protections, misrepresent official affiliation or endorsement through names or visual assets, scrape or resell protected content unlawfully, or operate an unauthorized public content service.
+
+## 5. Online and third-party features
+
+### 5.1 Online platforms
+
+The software provides general client capabilities that request data when initiated by you. Third-party platforms are independently operated and are not affiliated with or authorized by the developers. Their terms, privacy policies, copyright rules, access controls, and availability apply.
+
+### 5.2 Self-hosted servers
+
+You must be authorized to access each configured server and its content. You are responsible for server availability, legality, and security.
+
+### 5.3 Plugins and sources
+
+The software includes an open extension mechanism and optional plugin market. Market entries index third-party submissions; they are not authored or operated by the SPlayer Next developers unless explicitly stated.
+
+Market submissions receive automated checks and maintainer review, but this is not a complete security audit, legal determination, or endorsement. Locally or remotely imported plugins do not pass through market review. Plugins are executable code that can make network requests and persist data, so inspect their source and permissions and install only trusted plugins.
+
+### 5.4 Copyrighted data
+
+The developers claim no ownership over track URLs, metadata, lyrics, covers, or other third-party content. Your access, storage, use, and distribution must comply with applicable law, authorization from rights holders, and platform terms. Technical capability does not grant rights to third-party content.
+
+### 5.5 MCP and external APIs
+
+HTTP, WebSocket, and MCP interfaces are neutral local control mechanisms. You are responsible for actions, data changes, and security risks caused by AI agents, automation scripts, or other clients using them.
+
+## 6. Accounts and credentials
+
+Credentials are used only for requested features and remain on your device. Streaming passwords and Last.fm session keys prefer operating-system `safeStorage`; when unavailable, the app stores them as Base64 and logs a warning. AI model API keys are not saved without secure storage. Base64 is not encryption. The developers do not upload these credentials to a server they control.
+
+You are responsible for protecting accounts, devices, and credentials.
+
+## 7. Intellectual property and trademarks
+
+Copyright in the software remains with its contributors subject to AGPL-3.0. Rights in the “SPlayer” and “SPlayer Next” names, logos, and visual identity are reserved. Do not use them in a way that creates confusion, false affiliation, or endorsement. Rights in third-party content remain with their respective owners.
+
+## 8. User responsibility
+
+Use the software lawfully and only with content you own, are authorized to access, or may use under applicable law. The software does not monitor or approve user actions. You are responsible for infringement, unlawful distribution, platform-term violations, and resulting claims or penalties.
+
+## 9. Privacy and local data
+
+The software does not include developer-controlled telemetry or usage analytics and does not upload personally identifiable information to the developers. Configuration, library indexes, queues, history, favorites, covers, caches, and logs are stored locally. Network features communicate directly with the configured third party and are subject to that party's privacy policy. See the [Privacy Policy](/en/privacy).
+
+## 10. Distribution channels and security
+
+Official version information and original packages are published through <https://github.com/SPlayer-Dev/SPlayer-Next>; <https://splayer-next.imsyy.top> provides documentation and download entry points.
+
+The website may offer third-party acceleration routes that proxy official GitHub assets, so requests pass through those services. Other mirrors, app stores, repackaged builds, and redistributions are not controlled or verified by the developers and are not official releases. They may be modified, outdated, bundled, or malicious.
+
+## 11. Updates
+
+The application may optionally check and download releases from the official repository. No particular release is guaranteed continued maintenance, and development or distribution may change or stop.
+
+## 12. Third-party open-source components
+
+Electron, Vue, FFmpeg, rodio, and other dependencies retain their own copyrights and licenses. Their applicable notices and terms are listed in the source and dependency records.
+
+## 13. Disclaimer
+
+The software is provided **“AS IS” and “AS AVAILABLE”**, without express or implied warranties, including merchantability, fitness for a particular purpose, non-infringement, uninterrupted availability, security, compatibility, or data integrity, to the maximum extent permitted by law.
+
+The developers are not responsible for data loss, device failures, interruption, security incidents, third-party service changes, plugin behavior, or unlawful use, except where liability cannot legally be excluded.
+
+## 14. Limitation of liability
+
+To the maximum extent permitted by law, the developers are not liable for indirect, incidental, special, punitive, or consequential damages. Total liability is limited to the amount you actually paid the developers for the software, if any; the software is normally provided without charge. Mandatory local law may override some limitations.
+
+## 15. Minors
+
+The software is not specifically designed for persons without legal capacity. Minors should use it with guardian consent and supervision.
+
+## 16. Changes
+
+This agreement may be revised for legal or functional changes and published with a release or through official channels. If you do not accept a revision, stop using the software.
+
+## 17. Governing law and disputes
+
+This agreement is governed by the laws of mainland China, excluding conflict-of-law rules, while mandatory laws in your jurisdiction still apply. The parties should first attempt good-faith negotiation; unresolved disputes may be brought before a court with jurisdiction.
+
+## 18. General terms
+
+If a provision is invalid or unenforceable, the remaining provisions continue to apply. This agreement, the Privacy Policy, AGPL-3.0, and third-party licenses form the relevant terms. Failure to enforce a right is not a waiver. No agency, partnership, employment, joint venture, or endorsement relationship is created.
+
+## 19. Contact
+
+* [GitHub repository](https://github.com/SPlayer-Dev/SPlayer-Next)
+* [Issue tracker](https://github.com/SPlayer-Dev/SPlayer-Next/issues)
+* [Official website](https://splayer-next.imsyy.top)
+* Email: imsyy1024@gmail.com
+
+---
+
+---
+url: /streaming.md
+---
+# Streaming Services
+
+In addition to local music and online sources, SPlayer-Next can connect to self-hosted streaming servers and browse your private library.
+
+## Supported services
+
+| Type                | Description                                                           |
+| ------------------- | --------------------------------------------------------------------- |
+| **Subsonic family** | Navidrome, OpenSubsonic, Airsonic, Gonic, LMS, and compatible servers |
+| **Jellyfin**        | Open-source media server                                              |
+| **Emby**            | Media server                                                          |
+
+> Subsonic-compatible services share the same protocol and differ only by their UI label.
+
+## Adding a server
+
+1. Open **Settings → Streaming** and enable streaming.
+2. Add a server and select Subsonic, Jellyfin, or Emby.
+3. Enter its URL, username, and password.
+4. Save. SPlayer-Next connects automatically and exposes tracks, albums, artists, and playlists in the sidebar.
+
+You can configure and switch between multiple servers. Browsing data is cached locally for faster subsequent access.
+
+::: tip Credential security
+The main process prefers the operating system's `safeStorage` to encrypt server credentials locally. `accessToken` and `userId` are not persisted and are acquired again on each connection. If secure storage is unavailable, the app logs a warning and stores the password as Base64. Base64 is not encryption, so use this fallback only on a trusted device and user account.
+:::
+
+## Troubleshooting
+
+* **Connection failed:** Verify the protocol (`http://` or `https://`), port, username, and password.
+* **Track will not play:** Check that the server can transcode or return a direct URL and that it is reachable from this device.
+
+---
+
+---
+url: /types.md
+---
+# Type Reference
+
+These are the objects delivered to plugin callbacks and handlers. A `?` marks an optional field.
+
+## Tracks
+
+### Track
+
+The `track` payload for [`trackChange`](/en/plugins/control#events) and [`menuClick`](/en/plugins/api#menus).
+
+| Field           | Type                               | Description                                           |
+| --------------- | ---------------------------------- | ----------------------------------------------------- |
+| `id`            | `string`                           | Track ID                                              |
+| `extId`         | `string?`                          | Secondary ID                                          |
+| `source`        | [`TrackSource`](#tracksource)      | Track source                                          |
+| `plugin`        | [Plugin source](#plugin-source)`?` | Independent plugin source information, added in API 5 |
+| `path`          | `string?`                          | Local file path                                       |
+| `cuePath`       | `string?`                          | CUE file path                                         |
+| `cueAudioPath`  | `string?`                          | Audio file referenced by the CUE                      |
+| `cueStartMs`    | `number?`                          | CUE segment start in milliseconds                     |
+| `cueEndMs`      | `number?`                          | CUE segment end in milliseconds                       |
+| `serverId`      | `string?`                          | Streaming server instance ID                          |
+| `originalId`    | `string?`                          | Server-native track ID                                |
+| `title`         | `string`                           | Title                                                 |
+| `comment`       | `string?`                          | Comment or subtitle                                   |
+| `artists`       | [`Artist[]`](#artist)              | Artists                                               |
+| `album`         | [`Album`](#album)`?`               | Album                                                 |
+| `track`         | `number?`                          | Track number                                          |
+| `duration`      | `number`                           | Duration in milliseconds                              |
+| `cover`         | `string?`                          | Cover URL                                             |
+| `coverOriginal` | `string?`                          | Original cover URL                                    |
+| `fileSize`      | `number?`                          | File size in bytes                                    |
+| `mtime`         | `number?`                          | Modification time in Unix milliseconds                |
+| `ctime`         | `number?`                          | Creation time in Unix milliseconds                    |
+| `quality`       | [`AudioQuality`](#audioquality)`?` | Audio quality                                         |
+| `fee`           | [`TrackFee`](#trackfee)`?`         | Access fee flag                                       |
+| `cloud`         | `boolean?`                         | Whether this is a cloud-library track                 |
+
+### TrackSource
+
+`"local"`, `"streaming"`, `"plugin"` for independent plugin sources, or one of the built-in platforms: `"netease"`, `"qqmusic"`, and `"kugou"`.
+
+### Plugin source {#plugin-source}
+
+For `source: "plugin"`, the `plugin` field is required. The host generates it from a [search candidate](/en/plugins/source#musicsearch).
+
+| Field       | Type        | Description                                                                                        |
+| ----------- | ----------- | -------------------------------------------------------------------------------------------------- |
+| `pluginId`  | `string`    | Owning plugin's `@id`                                                                              |
+| `source`    | `string`    | Registered source key                                                                              |
+| `musicInfo` | `Candidate` | Original search candidate, including the source track ID and fields needed for subsequent requests |
+
+The host generates a unique `Track.id`; the original track ID remains in `plugin.musicInfo.id`. Pass the complete `Track` when playing or adding it to the queue, preserving `plugin` for queue recovery and later resolution.
+
+### TrackFee
+
+Fee flag: `0` free, `1` VIP, `4` purchase required, and `8` quality restricted.
+
+### Artist
+
+| Field        | Type      | Description |
+| ------------ | --------- | ----------- |
+| `id`         | `string?` | Artist ID   |
+| `name`       | `string`  | Name        |
+| `avatar`     | `string?` | Avatar URL  |
+| `albumCount` | `number?` | Album count |
+
+### Album
+
+| Field        | Type      | Description  |
+| ------------ | --------- | ------------ |
+| `id`         | `string?` | Album ID     |
+| `name`       | `string`  | Name         |
+| `cover`      | `string?` | Cover URL    |
+| `artist`     | `string?` | Album artist |
+| `trackCount` | `number?` | Track count  |
+| `year`       | `number?` | Release year |
+
+### AudioQuality
+
+| Field           | Type     | Description       |
+| --------------- | -------- | ----------------- |
+| `sampleRate`    | `number` | Sample rate in Hz |
+| `channels`      | `number` | Channel count     |
+| `bitsPerSample` | `number` | Bit depth         |
+| `bitRate`       | `number` | Bit rate in bps   |
+| `codec`         | `string` | Codec             |
+
+## Lyrics
+
+### LyricLine
+
+One parsed lyric line. The `lines` payload in [`lyricChange`](/en/plugins/control#events) is `LyricLine[]`.
+
+| Field             | Type                                     | Description                             |
+| ----------------- | ---------------------------------------- | --------------------------------------- |
+| `words`           | [`LyricWord[]`](#lyricword)              | Timed words; line-timed formats use one |
+| `translatedLyric` | `string`                                 | Translation or an empty string          |
+| `romanLyric`      | `string`                                 | Romanization or an empty string         |
+| `startTime`       | `number`                                 | Line start in milliseconds              |
+| `endTime`         | `number`                                 | Line end in milliseconds                |
+| `isBG`            | `boolean`                                | Background-vocal line                   |
+| `isDuet`          | `boolean`                                | Duet line, usually right-aligned        |
+| `language`        | `"ja" \| "ko" \| "zh-CN" \| "und-Latn"?` | Main lyric language                     |
+
+Plain text is `line.words.map((word) => word.word).join("")`.
+
+### LyricWord
+
+Extends [`LyricSpan`](#lyricspan) with:
+
+| Field       | Type                           | Description         |
+| ----------- | ------------------------------ | ------------------- |
+| `romanWord` | `string?`                      | Word romanization   |
+| `obscene`   | `boolean?`                     | Sensitive-word flag |
+| `ruby`      | [`LyricSpan[]`](#lyricspan)`?` | Ruby annotation     |
+
+### LyricSpan
+
+| Field       | Type     | Description           |
+| ----------- | -------- | --------------------- |
+| `startTime` | `number` | Start in milliseconds |
+| `endTime`   | `number` | End in milliseconds   |
+| `word`      | `string` | Text                  |
+
+---
+
+---
+url: /troubleshooting/ubuntu-sandbox.md
+---
+# Ubuntu Sandbox Startup Failure
+
+Electron may fail to start on Ubuntu or another Linux distribution because Chromium's sandbox cannot initialize.
+
+```text
+The SUID sandbox helper binary was found, but is not configured correctly.
+```
+
+## Enable user namespaces
+
+```bash
+# Temporary
+echo 1 | sudo tee /proc/sys/kernel/unprivileged_userns_clone
+
+# Persistent
+echo 'kernel.unprivileged_userns_clone=1' | sudo tee /etc/sysctl.d/00-local-userns.conf
+sudo sysctl --system
+```
+
+## Fix chrome-sandbox permissions
+
+```bash
+find /opt /usr -name "chrome-sandbox" 2>/dev/null
+sudo chown root:root /path/to/chrome-sandbox
+sudo chmod 4755 /path/to/chrome-sandbox
+```
+
+## Disable the sandbox
+
+::: danger Security warning
+`--no-sandbox` reduces security. Use it only when safer options are unavailable.
+:::
+
+```bash
+./SPlayer-Next-*.AppImage --no-sandbox
+```
+
+## Missing libraries
+
+Ubuntu and Debian may require:
+
+```bash
+sudo apt update
+sudo apt install libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+  libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2
+```
+
+Fedora and Arch users should install the equivalent NSS, ALSA, and X11 libraries with their package manager.
+
+For WSL, use WSL2 with WSLg. If the problem remains, file an issue with the distribution version, full error, `uname -a`, and the value of `/proc/sys/kernel/unprivileged_userns_clone`.
+
+---
+
+---
+url: /guide.md
+---
+# User Guide
+
+This page covers the basics of SPlayer-Next. See [Download](/en/download) for installation packages.
+
+## Playing music
+
+* **Search and play:** Enter a song, artist, or album in the top search box, then play it or add it to the queue.
+* **Queue:** Use sequential, shuffle, and repeat-one modes, and drag tracks to reorder them.
+* **Quality and effects:** Select audio quality and enable fades, loudness normalization, the equalizer, playback speed, and pitch controls in Settings.
+
+## Local music
+
+1. Open **Settings → Local Music** or the library page and add folders to scan.
+2. After scanning, browse the library by track, album, or artist.
+3. Local track tags and cover art can be edited in the metadata editor.
+
+## Streaming
+
+Connect self-hosted Subsonic, Navidrome, Jellyfin, or Emby servers. See [Streaming Services](/en/streaming).
+
+## Lyrics
+
+SPlayer-Next supports LRC, QRC, YRC, and TTML, including word-by-word highlighting, translations, and romanization. Online lyrics are matched according to **Settings → Lyrics → Source preference**, source order, and format preference.
+
+### Online TTML lyrics
+
+[AMLL TTML DB](https://github.com/amll-dev/amll-ttml-db) is a community-maintained database of high-quality word-timed lyrics, often including translations and romanization.
+
+* Enable **Settings → Lyrics → Online TTML lyrics** (Beta).
+* Configure the AMLL TTML DB URL template. It must contain `%p` for platform and `%s` for song ID.
+* When a match is found, its timed words, translation, and romanization are used.
+
+### Local lyrics library
+
+If you maintain your own lyric files, register one or more local folders as a lyrics library:
+
+* Enable **Settings → Lyrics → Lyric Extensions → Local lyrics library** (Beta).
+* Add folders containing lyric files. `.ttml`, `.lrc`, `.lys`, `.ass`, and `.srt` are supported, and folders are scanned recursively.
+* Tracks are matched by metadata (TTML `<amll:meta>`, LRC / LyS `[ti:]` / `[ar:]`) or by the numeric song ID in the file name (`songID.ext` or `any-prefix.songID.ext`; supported for NetEase Cloud Music and QQ Music).
+* For equally good matches, the configured lyric format order applies. Earlier folders take priority within the same format.
+* A local match takes precedence over online lyrics.
+
+### Lyrics windows
+
+* **Desktop lyrics:** A configurable floating window with positioning, typography, colors, alignment, translations, word timing, locking, and click-through.
+* **Dynamic Island:** A compact lyric strip centered at the top of the screen.
+* **Taskbar lyrics (Windows):** Displays the current line in the Windows taskbar.
+
+Toggle these windows from the player or tray menu and configure their styles independently.
+
+## System integration
+
+* **System media controls:** Windows SMTC, Linux MPRIS, and macOS Now Playing provide lock-screen, notification, and media-key control.
+* **Discord status:** Optionally show the current track in Discord.
+* **Global shortcuts:** Bind global playback shortcuts in Settings.
+
+## Plugins
+
+The plugin system extends music sources and playback control. See [Using Plugins](/en/plugins-usage) and [Plugin Development](/en/plugins/).
+
+## External control
+
+Optional HTTP and WebSocket APIs and a separate local MCP service let other programs or AI clients inspect and control playback. See the [HTTP API](/en/api), [WebSocket API](/en/socket), and [MCP interface](/en/mcp).
+
+---
+
+---
+url: /plugins-usage.md
+---
+# Using Plugins
+
+Plugins can add independent catalogs, resolve playback URLs, provide lyrics and covers, or react to playback. This page explains installation and management. Authors should start with [Plugin Development](/en/plugins/development).
+
+## Opening plugin management
+
+Open **Settings → Plugin Management**. Each installed plugin card shows its name, version, author, runtime state, and supported sources.
+
+## Installing a plugin
+
+* **Plugin market:** Choose a plugin in the market and select Install.
+* **Local import:** Select a `.js` file.
+* **Import from URL:** Paste an HTTPS URL to a `.js` file, such as a GitHub or Gitee raw URL.
+
+For LX and compressed script support, see [LX Compatibility](/en/plugins/lx).
+
+## Enable, disable, and uninstall
+
+* Newly installed plugins are enabled automatically.
+* Multiple plugins may be enabled at once. Built-in source resolution follows plugin priority; tracks from independent catalogs use their owning plugin.
+* A plugin can expose settings from its plugin card.
+* **Uninstalling deletes the script and its local data and cannot be undone.**
+
+States are **Ready**, **Loading**, **Error** (with a reason), and **Disabled**.
+
+## Details and permissions
+
+Click an installed plugin card to open its details. Under Permissions, turn each requested permission on or off:
+
+| Permission       | What it allows                                                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Network          | Request external network services                                                                                           |
+| Playback control | Play, pause, switch tracks, and change the queue                                                                            |
+| UI extensions    | Add menus and send system notifications                                                                                     |
+| Library access   | Search the local music library                                                                                              |
+| Platform APIs    | Use the app’s current platform sessions to call APIs, including account actions such as liking tracks and editing playlists |
+
+Declared permissions are enabled by default. Turn them off in the details dialog; plugin updates preserve your choices.
+
+## Search and playback
+
+Select **Plugins** on the search page, choose a source from the dropdown on the right, and enter a query to search songs. Sources come from enabled, ready plugins. Tracks with playback support can be played or added to the queue.
+
+Plugin tracks are saved with the queue and remain playable after restarting the app. Disabling or uninstalling their plugin keeps the tracks in the queue, but playback reports that the source is unavailable. Enable or reinstall the same plugin to use them again.
+
+## Troubleshooting
+
+**Why is the plugin in Error state?**\
+Read the error shown on its card. Common causes are syntax/runtime errors or an API level newer than the installed app supports.
+
+**Can a plugin crash the app?**\
+Plugins run in a separate host process. The app attempts to restart it after a crash; other plugins may be temporarily unavailable during recovery.
+
+**Why are plugin requests slow?**\
+Plugin network requests follow the system proxy. Performance depends on the destination and network conditions.
+
+---
+
+---
+url: /socket.md
+---
+# WebSocket API
+
+The WebSocket interface adds realtime bidirectional communication to the [HTTP API](/en/api): clients can send controls and receive playback events.
+
+::: warning Disabled by default
+Enable **Settings → External API**, then enable WebSocket separately. It has the same security model as HTTP: loopback-only by default and no authentication.
+:::
+
+## Connection
+
+* **URL:** `ws://127.0.0.1:<port>/ws`
+* **Default port:** `14558`, shared with HTTP
+
+```javascript
+const ws = new WebSocket("ws://127.0.0.1:14558/ws");
+```
+
+## Server to client
+
+Every message has a `kind` field:
+
+| `kind`  | Shape                                 | Description                              |
+| ------- | ------------------------------------- | ---------------------------------------- |
+| `hello` | `{ "kind": "hello", "clients": N }`   | Sent on connection with the client count |
+| `event` | `{ "kind": "event", "type", "data" }` | Playback event                           |
+| `ack`   | `{ "kind": "ack", "op" }`             | Command succeeded                        |
+| `error` | `{ "kind": "error", "op", "error" }`  | Command failed                           |
+
+## Client to server
+
+Commands are JSON objects identified by `op`:
+
+```json
+{ "op": "play" }
+```
+
+| `op`         | Additional fields          | Description                            |
+| ------------ | -------------------------- | -------------------------------------- |
+| `play`       | —                          | Play                                   |
+| `pause`      | —                          | Pause                                  |
+| `stop`       | —                          | Stop                                   |
+| `next`       | —                          | Next track                             |
+| `prev`       | —                          | Previous track                         |
+| `toggleLike` | —                          | Toggle like state of the current track |
+| `seek`       | `{ "positionMs": number }` | Seek in milliseconds                   |
+| `setVolume`  | `{ "volume": number }`     | Set volume from 0 to 1                 |
+
+Invalid JSON or an unknown `op` receives an error message.
+
+## Example
+
+```javascript
+const ws = new WebSocket("ws://127.0.0.1:14558/ws");
+
+ws.onopen = () => {
+  ws.send(JSON.stringify({ op: "pause" }));
+  ws.send(JSON.stringify({ op: "seek", positionMs: 60000 }));
+};
+
+ws.onmessage = (event) => {
+  const message = JSON.parse(event.data);
+  switch (message.kind) {
+    case "hello":
+      console.log("Connected clients:", message.clients);
+      break;
+    case "event":
+      console.log("Playback event:", message.type, message.data);
+      break;
+    case "ack":
+      console.log("Command succeeded:", message.op);
+      break;
+    case "error":
+      console.warn("Command failed:", message.op, message.error);
+      break;
+  }
+};
+```
+
+---
+
+---
+url: /troubleshooting/windows7.md
+---
+# Windows 7 Compatibility
+
+::: warning Unsupported system
+Electron 23 and later no longer support Windows 7, 8, or 8.1. The Electron version used by SPlayer-Next is incompatible with these systems. **Windows 10 1903 or later is recommended.**
+:::
+
+Installing all Windows updates and the [Visual C++ Redistributable 2015–2022](https://aka.ms/vs/17/release/vc_redist.x64.exe) may resolve some startup errors, but it cannot restore full compatibility.
+
+Windows 7 lacks modern APIs used by Electron and does not support SMTC system media controls. Its default TLS configuration may also reject modern services.
+
+Windows 7 reached end of support in January 2020. Upgrade to Windows 10 or 11 for security, compatibility, and current media integration. Older builds may exist on [GitHub Releases](https://github.com/SPlayer-Dev/SPlayer-Next/releases), but they can contain known security issues.
