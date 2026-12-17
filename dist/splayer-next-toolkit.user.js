@@ -857,6 +857,7 @@
       }
 
       async function onMusicSearch(req) {
+        if (!enabled()) return { list: [] };
         const keyword = (req && req.keyword) || "";
         const page = Math.max(1, Number(req && req.page) || 1);
         const limit = Math.min(50, Math.max(1, Number(req && req.limit) || 20));
@@ -893,6 +894,7 @@
       }
 
       async function onMusicLyric(req) {
+        if (!enabled()) throw new Error("lyric fallback disabled");
         const id = req && req.musicInfo && req.musicInfo.id;
         if (!id) throw new Error("no candidate id");
         try {
@@ -975,6 +977,7 @@
       }
 
       async function onMusicSearch(req) {
+        if (!enabled()) return { list: [] };
         const keyword = (req && req.keyword) || "";
         const page = Math.max(1, Number(req && req.page) || 1);
         const limit = Math.min(50, Math.max(1, Number(req && req.limit) || 20));
@@ -1004,6 +1007,7 @@
       }
 
       async function onMusicPic(req) {
+        if (!enabled()) return { url: "" };
         const info = (req && req.musicInfo) || {};
         if (info.cover) return { url: info.cover };
         // 候选没有带 cover 时按 ID 重新查询（lookup 接口）
@@ -1125,9 +1129,11 @@
         });
       }
 
-      /** 设置变化：重新注册菜单 / 源（register 的 menu 字段会整体替换），并通知各模块 */
+      /** 设置变化：重新注册菜单（register 的 menus 字段会整体替换），并通知各模块。
+       *  sources 不在这里重注册：文档说明 sources 每次脚本加载只声明一次，
+       *  运行时关闭歌词 / 封面开关由各 handler 自己返回空结果。 */
       function onSettingChange(key, value) {
-        splayer.register({ menus: buildMenus(), sources: buildSources() });
+        splayer.register({ menus: buildMenus() });
         switch (key) {
           case SETTING.sleepEnabled: sleep.onSettingChange(value); break;
           case SETTING.historyEnabled: history.onSettingChange(value); break;

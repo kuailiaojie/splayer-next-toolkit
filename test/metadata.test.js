@@ -82,11 +82,16 @@ test("歌词补全：无歌词时抛错让宿主尝试其它候选；网络失�
   assert.ok(t.log.warn.length >= 1);
 });
 
-test("歌词补全：关闭开关后源不再注册，搜索返回空", async () => {
+test("歌词补全：关闭开关后源仍已声明，但 handler 返回空 / 拒绝", async () => {
   const { host, tk, t } = boot();
   host._test.changeSetting(SETTING.lyricEnabled, false);
+  // sources 在脚本加载时声明一次，不随设置重注册
   assert.equal(Object.keys(tk.buildSources()).includes("toolkit-lyric"), false);
+  const last = host._test.registrations[host._test.registrations.length - 1];
+  assert.equal(last.sources, undefined, "设置变化时不应重注册 sources");
   assert.deepEqual(await t.runAction("musicSearch", { source: "toolkit-lyric", keyword: "x" }), { list: [] });
+  assert.equal(t.calls.request.length, 0, "关闭后不发请求");
+  await assert.rejects(() => t.runAction("musicLyric", { source: "toolkit-lyric", musicInfo: { id: "1" } }), /disabled/);
 });
 
 test("封面补全：musicSearch 调 iTunes，候选带放大后的 cover", async () => {
@@ -114,9 +119,12 @@ test("封面补全：musicPic 优先用候选 cover，否则按 id lookup", asyn
   assert.deepEqual(await t.runAction("musicPic", { source: "toolkit-cover", musicInfo: { id: "5" } }), { url: "" });
 });
 
-test("封面补全：关闭开关后源不再注册", () => {
-  const { host, tk } = boot();
+test("封面补全：关闭开关后 handler 返回空", async () => {
+  const { host, tk, t } = boot();
   host._test.changeSetting(SETTING.coverEnabled, false);
   assert.equal(Object.keys(tk.buildSources()).includes("toolkit-cover"), false);
   assert.equal(Object.keys(tk.buildSources()).includes("toolkit-lyric"), true);
+  assert.deepEqual(await t.runAction("musicSearch", { source: "toolkit-cover", keyword: "x" }), { list: [] });
+  assert.deepEqual(await t.runAction("musicPic", { source: "toolkit-cover", musicInfo: { id: "5", cover: "https://a" } }), { url: "" });
+  assert.equal(t.calls.request.length, 0);
 });

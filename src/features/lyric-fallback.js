@@ -46,6 +46,7 @@ function createLyricFallback(ctx) {
   }
 
   async function onMusicSearch(req) {
+    if (!enabled()) return { list: [] };
     const keyword = (req && req.keyword) || "";
     const page = Math.max(1, Number(req && req.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req && req.limit) || 20));
@@ -82,6 +83,7 @@ function createLyricFallback(ctx) {
   }
 
   async function onMusicLyric(req) {
+    if (!enabled()) throw new Error("lyric fallback disabled");
     const id = req && req.musicInfo && req.musicInfo.id;
     if (!id) throw new Error("no candidate id");
     try {

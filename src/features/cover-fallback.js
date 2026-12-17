@@ -49,6 +49,7 @@ function createCoverFallback(ctx) {
   }
 
   async function onMusicSearch(req) {
+    if (!enabled()) return { list: [] };
     const keyword = (req && req.keyword) || "";
     const page = Math.max(1, Number(req && req.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req && req.limit) || 20));
@@ -78,6 +79,7 @@ function createCoverFallback(ctx) {
   }
 
   async function onMusicPic(req) {
+    if (!enabled()) return { url: "" };
     const info = (req && req.musicInfo) || {};
     if (info.cover) return { url: info.cover };
     // 候选没有带 cover 时按 ID 重新查询（lookup 接口）
