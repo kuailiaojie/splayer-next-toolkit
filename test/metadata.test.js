@@ -23,29 +23,40 @@ test("歌词补全：musicSearch 调 LRCLIB，候选轻量且按时长/歌手排
     { id: 2, trackName: "晴天", artistName: "翻唱者", albumName: "X", duration: 269, syncedLyrics: "[00:01.00]x" },
     { id: 1, trackName: "晴天", artistName: "周杰伦", albumName: "叶惠美", duration: 269.4, syncedLyrics: "[00:01.00]y" },
   ]));
-  const res = await t.runAction("musicSearch", { source: "toolkit-lyric", keyword: "晴天 - 周杰伦", page: 1, limit: 20 });
-  assert.equal(t.calls.request[0].url, "https://lrclib.net/api/search?track_name=%E6%99%B4%E5%A4%A9&artist_name=%E5%91%A8%E6%9D%B0%E4%BC%A6");
+  const res = await t.runAction("musicSearch", { source: "toolkit-lyric", keyword: "晴天 周杰伦", page: 1, limit: 20 });
+  // 宿主实际传入的 keyword 是 “歌名 歌手” 单空格拼接，应走 LRCLIB 自由文本 q 参数
+  const params = new URL(t.calls.request[0].url).searchParams;
+  assert.equal(params.get("q"), "晴天 周杰伦");
+  assert.equal(params.has("track_name"), false);
   assert.equal(t.calls.request[0].options.responseType, "json");
+  assert.equal(t.calls.request.length, 1, "有结果时不再重试");
   assert.deepEqual(res.list.map((c) => c.id), ["1", "2"], "歌手匹配的排前面");
   assert.equal(res.total, 2);
   assert.equal(res.hasMore, false);
   assert.deepEqual(res.list[0], { id: "1", name: "晴天", singer: "周杰伦", album: "叶惠美", durationMs: 269400 });
 });
 
-test("歌词补全：精确搜索无结果时依次用歌名、完整关键词重试", async () => {
+test("歌词补全：q 搜索无结果且关键词含分隔符时，退回结构化 track_name/artist_name", async () => {
   const { t } = boot();
   t.responses.push(json(null, []));
-  t.responses.push(json(null, []));
-  t.responses.push(json(null, [{ id: 7, trackName: "晴天 周杰伦", artistName: "周杰伦", duration: 269 }]));
+  t.responses.push(json(null, [{ id: 7, trackName: "晴天", artistName: "周杰伦", duration: 269 }]));
   const res = await t.runAction("musicSearch", { source: "toolkit-lyric", keyword: "晴天 - 周杰伦" });
-  assert.equal(t.calls.request.length, 3);
-  const params = t.calls.request.map((r) => new URL(r.url).searchParams);
-  assert.deepEqual(params[0].get("track_name"), "晴天");
-  assert.deepEqual(params[0].get("artist_name"), "周杰伦");
-  assert.equal(params[1].has("artist_name"), false);
-  assert.deepEqual(params[2].get("track_name"), "晴天 - 周杰伦");
+  assert.equal(t.calls.request.length, 2);
+  const p0 = new URL(t.calls.request[0].url).searchParams;
+  const p1 = new URL(t.calls.request[1].url).searchParams;
+  assert.equal(p0.get("q"), "晴天 - 周杰伦");
+  assert.equal(p1.get("track_name"), "晴天");
+  assert.equal(p1.get("artist_name"), "周杰伦");
   assert.equal(res.list[0].id, "7");
   assert.ok(t.log.warn.length === 0, "空结果不算错误");
+});
+
+test("歌词补全：单空格关键词全部无结果时直接返回空，不发结构化请求", async () => {
+  const { t } = boot();
+  t.responses.push(json(null, []));
+  const res = await t.runAction("musicSearch", { source: "toolkit-lyric", keyword: "晴天 周杰伦" });
+  assert.deepEqual(res, { list: [] });
+  assert.equal(t.calls.request.length, 1);
 });
 
 test("歌词补全：分页", async () => {
