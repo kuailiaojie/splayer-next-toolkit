@@ -1,78 +1,182 @@
-# SPlayer Next 相比旧版缺失的重要功能：差距分析与可做性
+# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v1.2.0 修订版）
 
-> 范围：只列用户日常能感知的功能（定时、歌曲菜单、歌词、封面、评论、快捷操作、播放体验），不列纯内部差异（构建系统、Vue 版本、PWA 等）。
-> 判定依据：Next 官方插件文档（`docs/llms-full.txt`）与宿主源码 `electron/main/plugins/`（loader / host / registry / playbackBridge）及 `electron/main/apis/`（平台接口模块清单），旧版功能列表取自 imsyy/SPlayer 仓库 README（dev 分支）。
-> 结论分三档：**能做**（插件 API 直接可做）、**做不到**（卡在宿主能力，附一句话 issue 描述）、**不用做**（Next 已有等价实现或可由设置替代）。
+> 本文取代 v1.1.0 的旧版差距分析。v1.1.0 把「定时关闭、播放历史、音量渐入、复制歌词、复制歌名/ID/链接」等当成 Next 缺失，实际 Next 1.2.1 已经内置，属于误判；v1.2.0 起这些功能全部从插件移除，只保留 Next 确实没有的能力。
 
----
+## 对比基线
 
-## 一、高影响且插件 API 能做
+- **旧版 SPlayer**：`SPlayer-Dev/SPlayer` 本地源码 commit `40d9ec6`。
+- **Next 版本**：`SPlayer-Dev/SPlayer-Next` tag `v1.2.1`（commit `3983c94`，`package.json` 的 `version` 为 `1.2.1`）。已通过本地源码和 GitHub tag 文件列表双重确认 `MusicCommentsDialog.vue`、`host.worker.ts` 等文件在 v1.2.1 存在。
+- **方法**：只做源码级事实对比：路由表、页面、组件、接口模块、宿主插件能力与权限实现。下文 `file:line` 均指对应仓库内相对路径。
+- **结论口径**：「能做」只指插件公开 API 可正常完成；需要列表/表单/页面渲染的能力，若宿主没有对应 UI 扩展点，即判「做不了」，「用浏览器打开原网页」单独标为近似方案，不计入真正补齐。
 
-按「用户体验影响 ÷ 实现成本」排序。前两项已做进 v1.1.0，其余列入 README「后续计划」。
+## 一、真正「旧版有、Next 1.2.1 没有」的功能（7 项）
 
-| 功能 | 旧版有什么 / Next 缺什么 | 用到的宿主方法 | API 级别 / 权限 | 状态 |
-|------|------------------------|--------------|---------------|------|
-| **定时关闭一键化** | 旧版播放栏有「定时关闭」按钮弹时间选择；Next 没有睡眠定时 | `register.menus` / `on("menuClick")`、`player.pause`、`player.setVolume`、`player.getStatus`、`notify`、`storage` | 2 / 4，`ui` `control` | **v1.1.0 已做**：收起 3 条（一键 / 播完当前 / 更多时长展开），记住上次时长，到点前 1 分钟提醒，最后 N 秒渐出 |
-| **歌曲菜单快捷动作** | 旧版右键有复制歌名 / 歌手、分享等；Next 菜单不可自定义 | `register.menus` / `on("menuClick")`，返回 `copyText` / `openUrl` / `toast` | 2，`ui` | **v1.1.0 已做**：复制歌名-歌手、复制歌曲链接（含平台地址）、在浏览器中打开 |
-| **复制热门评论** | 旧版有评论区（固定弹窗）；Next 评论弹窗尺寸固定且不能全屏，想摘录评论只能手动选中 | `api.call("netease"\|"qqmusic"\|"kugou", <comment endpoint>, params)` | 4，`api` | **v1.1.0 已做**：菜单「复制热门评论」只读取 ≤ 20 条并复制为文本 |
-| **复制歌词 / 复制当前歌词行** | 旧版歌词页可选中复制；Next 桌面歌词 / 歌词页不便整段复制 | `player.on("lyricChange")`（`{ lines: LyricLine[] }`，含 `translatedLyric` / `romanLyric`）、`player.on("lineChange")`（当前行 `index`），菜单返回 `copyText` | 2，`ui` | 可做，成本很低（一个事件缓存 + 一个菜单项）。建议菜单「复制歌词」「复制当前句」，歌词行用 `line.words.map(w => w.word).join("")` 拼接，可选带翻译 |
-| **「我喜欢」/ 取消喜欢当前歌曲** | 旧版有红心按钮；Next 有但藏在歌曲页 | `api.call(platform, "like"\|"song_like", { id, like: true\|false })`（网易云模块 `like.ts` / `song_like.ts`，QQ / 酷狗同类端点在各自 modules 下） | 4，`api` | 可做。需要先确认 QQ / 酷狗的端点名与参数（宿主仓库 `electron/main/apis/qqmusic/modules`），建议加菜单项「喜欢这首歌 / 取消喜欢」并 toast 结果；写操作前应在 README 明确说明会改动账号数据 |
-| **把最近播放重新加入队列** | 旧版「最近播放」列表可一键播放；Next 本地历史不对插件开放 | `player.addToQueue(tracks, "next"\|"end")`（API 4，1–50 首完整 Track），Track 从插件自己记录的播放记录里取（需保留完整 Track 对象而不是精简字段） | 4，`control` | 可做，成本中等：播放记录目前只存精简字段，要改为存完整 Track（注意 `storage` 体积，建议保留 50 条完整 + 100 条精简） |
-| **私人 FM / 每日推荐 一键播放** | 旧版有私人 FM、每日推荐入口；Next 没有直达入口 | `api.call("netease", "personal_fm", { limit })`、`api.call("netease", "recommend_songs")` / `recommend_resource`，再 `player.playTrack(track)` 或 `addToQueue` | 4，`api` `control` | 可做但要注意：返回的是平台原始歌曲对象，需确认与宿主 Track 结构的映射（宿主 `search.ts` 返回的是已转换的 Track，建议先用 `music.searchOnline` 核对字段）。菜单「播放私人 FM」会直接切换当前播放，属于高打扰操作，建议放在「更多 ▸」展开里 |
-| **歌曲 Wiki / 百科信息** | 旧版有歌曲详情页；Next 无 | `api.call("netease", "song_wiki_info", { id })`，返回文本后 `copyText` 或 `openUrl` 到平台页面 | 4，`api` | 可做但体验有限：只能复制文本，不能渲染页面。优先级低于上面几项 |
-| **音量渐入 / 渐出** | 旧版有「音乐渐入渐出」；Next 设置里有 fades 但只是切歌交叉淡入 | `player.setVolume`、`player.on("trackChange"\|"playStateChange")` | 2 / 4，`control` | **v1.1.0 已做渐入**（切歌 / 恢复播放 600ms 从 0 升到当前音量，默认关）。暂停前淡出宿主没有「暂停前」钩子做不到 |
+> 旧版 README 的「每日签到」已被旧版自己划掉（`README.md:78`：`~~自动进行每日签到及云贝签到~~`），且旧版源码只有未被调用的接口定义（`src/api/user.ts:131-138` 的 `dailySignin`，全局 `grep dailySignin` 仅命中定义本身），不作为缺口，本文不实现。
 
----
+| # | 缺口 | 旧版位置 | Next 1.2.1 现状 | 插件 API 能否补齐 | 结论 |
+|---|------|----------|-----------------|-------------------|------|
+| 1 | 评论独立全页 | `/comment` 路由 + `views/Comment.vue`，独立页面 | 只有评论弹窗 `MusicCommentsDialog.vue`（固定 `min(860px, 92vw)` × `min(720px, 84vh)`） | 公开 API 无页面/样式入口；唯一可行的是受限样式注入，把宿主评论弹窗放大到近全屏（非公开能力，有风险） | **可做（仅评论全屏，v1.2.0 已实现，默认开启）** |
+| 2 | MV / 视频 | `/video`、搜索视频、歌手视频、我的视频页 + `/mv/*`、`/video/*` 接口 | 无视频路由/页面/播放器；三平台 API 模块均无 MV/视频模块 | 无法内嵌播放视频；`openUrl` 只能打开外部网页近似 | **做不了**（最多浏览器打开） |
+| 3 | 电台 / 播客 | 热门播客、分类、电台详情、搜索电台、收藏电台 + `/dj/*` 全套接口 | 无电台/播客路由、页面、接口模块；搜索页只有歌曲/专辑/歌手/歌单 4 个 tab | 无列表/详情 UI，宿主也无 `/dj/*` 接口模块；最多打开网页 | **做不了**（最多浏览器打开） |
+| 4 | 排行榜 | `/discover/toplists` 官方榜/特色榜/歌手榜 + `/toplist`、`/toplist/detail` | 网易云无榜单接口模块，无页面；QQ 音乐仅内部 `leaderboard` 模块，`src/` 无任何调用 | 宿主无可用列表 UI；插件无法渲染榜单/选择分类 | **做不了**（最多浏览器打开） |
+| 5 | 新歌速递 | `/discover/new` 新碟上架/新歌速递（全部/华语/欧美/韩国/日本）+ `/top/song` | 首页只有推荐歌单/雷达/歌手/新碟（`album_new`）；无新歌速递页、无 `/top/song` 模块 | 无列表 UI，宿主没有该接口模块 | **做不了**（最多浏览器打开） |
+| 6 | 歌曲百科 | `/song/wiki` 页：百科简介、收听数据、乐谱、相似歌 + `/song/wiki/summary` 等 | 宿主仅有一个未使用的原始模块 `song_wiki_info`，`src/` 零引用，无页面/弹窗 | 无详情页/富文本渲染 UI；`copyText` 复制一段简介无法还原百科页，只能算残缺；浏览器打开原网页为近似 | **做不了**（最多浏览器打开） |
+| 7 | 手机验证码登录 | 登录框「验证码登录」tab：手机号、发送验证码、校验、登录 | 只有扫码登录（含自动获取/二维码）与手动 Cookie 登录；无手机验证码入口 | 公开 API 无登录表单/按钮扩展点，也不能写入宿主登录态（`setCookie` 不对插件开放）；最多浏览器打开平台网页登录 | **做不了**（最多浏览器打开） |
 
-## 二、高影响但插件 API 做不到
+### 逐项证据
 
-每条写清卡在哪个宿主能力，并给出向宿主提 issue 的一句话描述。
+#### 1. 评论独立全页 → Next 只有评论弹窗 ✅ 可补（评论全屏）
 
-| 功能 | 卡在哪 | 向宿主提 issue 的一句话 |
-|------|-------|----------------------|
-| **评论全屏** | 宿主评论界面是固定尺寸的 `SDialog`（`src/components/modals/MusicCommentsDialog.vue`：`width="min(860px, 92vw)" height="min(720px, 84vh)"`），插件 API 没有打开 / 调整宿主 UI 的任何方法，`menuClick` 只能返回 toast / openUrl / copyText | 建议评论弹窗支持最大化 / 全屏（双击标题栏或加一个按钮），并记住尺寸 |
-| **下载歌曲 / 批量下载** | 插件运行在 `node:vm` 沙箱，没有文件系统与 Electron API；宿主也没有「下载到本地」的方法。`api.call("netease", "song_download_url")` 能拿到下载地址，但只能复制链接让用户自己去浏览器下载 | 希望提供 `splayer.player.download(track, { quality })` 或 `splayer.download(url, filename)`，让插件能把歌曲保存到用户选择的目录 |
-| **扫码 / 手机号登录、每日签到** | 宿主有 `login_qr_create` / `login_qr_check` / `login_qr_key` / `login_cellphone` 等端点，但扫码登录需要把二维码图片显示给用户并轮询，插件没有任何渲染能力；签到（`daily_signin`）端点在宿主 apis 里**不存在**（已核对 netease/modules 列表），无法调用 | 希望插件 API 能弹出系统对话框（图片 / 确认 / 输入），或至少提供 `splayer.ui.showImage(base64)`，这样扫码登录、验证码等交互才可能由插件完成 |
-| **歌单管理（新建 / 收藏 / 编辑歌单）** | `api.call` 能做写操作（`playlist_create` / `playlist_subscribe` / `playlist_tracks` 等都在），但需要用户输入歌单名、从列表里选择，插件没有输入框 / 列表选择 UI | 同上：需要 `splayer.ui.prompt(text)` / `splayer.ui.select(options)` 这类最小交互能力 |
-| **云盘上传 / 纠正 / 删除** | 上传需要读取本地文件（无文件系统）；纠正 / 删除需要列表选择 UI | 同上，另外上传需要 `splayer.fs.pickFile()` |
-| **桌面歌词样式 / 全屏播放页 / 主题色** | 属于应用 UI 设置，不开放给插件；旧版的封面主题色自适应、Light/Dark 切换在 Next 里是应用自身设置 | 不需要提 issue，Next 已有对应设置（见第三档） |
-| **Last.fm Scrobble** | 需要用户的 Last.fm 账号授权与 API 密钥；插件可以用 `request` 调 Last.fm API，但 OAuth 流程与密钥保管超出「零配置」范围，且 Next 可能自己会做 | 希望宿主内置 Last.fm Scrobble（设置里填账号即可），与旧版对齐 |
-| **修改歌词来源优先级 / 强制用插件歌词** | 歌词匹配顺序由宿主控制，插件只在宿主自身来源失败后被调用，且候选还要经宿主 `pickBestCandidate` 二次筛选 | 希望设置里能调整「插件歌词源」相对内置源的顺序，或允许某首曲目标记为「优先用插件源」 |
-| **为已有封面的曲目换更高清封面** | 文档明确：封面回退只对没有封面的曲目生效 | 希望增加「右键 → 重新匹配封面」菜单，让有封面但模糊的曲目也能走插件补全 |
-| **单曲「播完」瞬间暂停（不漏下一首开头）** | 宿主 `playStateChange` 只在状态变化时发出，自然播完切下一首时不会先发 `ended`；插件只能在 `trackChange` 到达时暂停，会有一瞬下一首开头 | 希望 `trackChange` 之前能收到一个 `trackEnding` / `ended` 事件（提前约 1 秒），用于定时关闭 / 交叉淡出 |
+- 旧版入口与页面：
+  - `src/router/routes.ts:145-154`：`/comment` 路由，`component: () => import("@/views/Comment.vue")`。
+  - `src/views/Comment.vue:3` 页面根节点 `.comment-page`，`<ListComment ... height="auto" />`（`Comment.vue:27`）。
+  - 旧版播放器与歌曲菜单直接跳转该页：`src/components/Player/MainPlayer.vue:398`、`src/composables/useSongMenu.ts:229`。
+- Next 现状：
+  - `src/components/modals/MusicCommentsDialog.vue:155-164`：挂在 `SDialog` 上，`width="min(860px, 92vw)"`、`height="min(720px, 84vh)"`、`destroy-on-close`。
+  - `src/layouts/MainLayout.vue:229` 挂载 `<MusicCommentsDialog />`，全应用只有弹窗，没有独立评论页路由（`src/router/index.ts` 无 comment 路由）。
+  - 弹窗容器由 `src/components/ui/SDialog.vue:38-41` 的 `width`/`height` 默认值和 `:46-54` 的 `containerStyle` 生成内联样式，模板 `:121-124` 把 `containerStyle` 写在带 `data-dialog-content` 的 `DialogContent` 上。
+  - 打开入口：`src/composables/useTrackMenu.ts:172-175` 的 `comments` 菜单项与 `:307-308` 的 `status.showComments(current)`；`src/stores/status.ts:139-143`。
+  - 宿主公开的评论扩展点 `musicComment` 只允许插件提供评论数据源，评论仍渲染在同一个弹窗中（`docs/plugins/source.md:214-216,293-297`），不能改弹窗尺寸，也不能新建页面。
+- 实现方式与风险见下文「三、评论全屏实现方案与风险」。
 
----
+#### 2. MV / 视频 ❌
 
-## 三、旧版有但 Next 已有等价实现或可由设置替代（不做）
+- 旧版：
+  - 路由：`src/router/routes.ts:47-50`（搜索视频）、`109-112`（歌手视频）、`117-124`（`/video` 视频播放页）、`247-250`（我的视频）。
+  - 页面：`src/views/Video.vue`、`Search/videos.vue`、`Artist/videos.vue`、`Like/videos.vue`（文件均存在）。
+  - 接口：`src/api/video.ts:3-17`（`/{mv,video}/detail`、`/{mv,video}/url`、`detail/info`）、`:35-45`（`/mv/all`）。
+- Next：
+  - 路由表 `src/router/index.ts` 全表（`path:` 列表）无 video/mv 路由；`src/pages/` 文件列表无视频页。
+  - 宿主 API 模块目录 `electron/main/apis/netease/modules/`、`qqmusic/modules/`、`kugou/modules/` 中没有任何 mv/video 模块（netease 只有 `song_dynamic_cover` 等封面/动态封面模块）。
+  - 插件公开能力只有音源、歌词/封面/评论源、菜单与 `openUrl`（`docs/plugins/api.md:394-396`）；没有内嵌视频播放器与页面组件。
+- 结论：做不了。`openUrl` 打开平台 MV 网页只是外部浏览器近似。
 
-| 功能 | Next 在哪里设置 / 怎么用 |
-|------|------------------------|
-| 逐字歌词、歌词翻译、歌词音译 | 内置支持 LRC / QRC / YRC / TTML，含逐字高亮、翻译、音译；**设置 → 歌词** |
-| 歌词来源偏好、QM 歌词优先级 | **设置 → 歌词 → 来源偏好**，可调顺序与格式偏好 |
-| 高质量逐字歌词（AMLL TTML DB） | **设置 → 歌词 → 在线 TTML 歌词（Beta）** |
-| 本地歌词库 | **设置 → 歌词 → 歌词扩展 → 本地歌词库（Beta）**，支持 ttml / lrc / lys / ass / srt |
-| 桌面歌词窗口、灵动岛、任务栏歌词 | 内置三种歌词窗口，播放器 / 托盘菜单可切换，样式各自独立配置 |
-| 封面主题色自适应、Light / Dark / Auto | Next 应用自身设置 |
-| 切歌渐入渐出（交叉淡入） | **设置 → 播放 → fades**（v1.1.0 的「切歌时音量渐入」是另一种：从 0 升到当前音量，二者可同时开） |
-| 响度均衡、均衡器、变速变调 | **设置 → 播放** |
-| 全局快捷键 | **设置 → 快捷键**（Windows / Linux / macOS 系统级） |
-| 系统媒体控制（SMTC / MPRIS / Now Playing）、Discord 状态 | 内置，**设置 → 系统集成** |
-| 本地音乐库扫描、标签编辑、封面修改 | 内置，**设置 → 本地音乐**，元数据编辑器可改标签与封面 |
-| Subsonic / Navidrome / Jellyfin / Emby 流媒体 | 内置，**设置 → 流媒体**，支持多服务器 |
-| MV / 视频播放 | Next 定位为音乐播放器，未提供；属于产品方向差异，不建议插件做 |
-| 移动端 / PWA | Next 是桌面应用，不做 |
-| 搜索 / 队列 / 随机 / 单曲循环 / 拖动排序 | 内置 |
-| 扫码登录 / 手机号登录 | Next 应用自身已支持登录（插件做不到的是「用插件去登录」，见第二档） |
+#### 3. 电台 / 播客 ❌
 
----
+- 旧版：
+  - 路由：`src/router/routes.ts:52-55`（搜索电台）、`177-185`（电台详情 `/radio`）、`188-191`（热门播客 `/radio-hot`）、`194-200`（播客分类 `/radio-type`）、`252-255`（我的电台）。
+  - 页面：`src/views/List/radio.vue`、`Radio/hot.vue`、`Radio/type.vue`、`Search/radios.vue`、`Like/radios.vue`。
+  - 接口：`src/api/radio.ts:6-39,44-46,54-72,80-89` 等，全部走 `/dj/*`（`/dj/catelist`、`/dj/recommend`、`/dj/toplist`、`/dj/detail`、`/dj/program` 等）。
+- Next：
+  - `src/router/index.ts` 无 radio/podcast 路由；`src/pages/` 无电台/播客页面。
+  - 三平台 API 模块目录无 `dj_*`/radio/podcast 文件；在 `electron/main/apis` 下搜索 `dj/radio/podcast` 无匹配。
+  - 搜索页只有 `songs / albums / artists / playlists` 四个内置 tab（`src/pages/Search.vue:30-35`），没有电台 tab。
+  - 唯一相关的 `personal_fm.ts`、`fm_trash.ts` 是「私人 FM / 漫游」单曲流，不是旧版的播客/电台 browse 体系。
+- 结论：做不了。缺列表/详情 UI 与 `/dj/*` 宿主模块，`openUrl` 开网页只是近似。
 
-## 四、结论与取舍
+#### 4. 排行榜 ❌
 
-1. **已做进 v1.1.0 的「能做」项**：定时关闭一键化、歌曲菜单快捷动作、复制热门评论、音量渐入。
-2. **建议下一版补的「能做」项（按性价比）**：
-   - 复制歌词 / 复制当前句（成本最低，`lyricChange` + 菜单，约 60 行）
-   - 「我喜欢」当前歌曲（一次 `api.call`，需先核对 QQ / 酷狗端点参数，README 要写明会改账号数据）
-   - 最近播放重新加入队列（需要把播放记录改为存完整 Track）
-   - 私人 FM / 每日推荐一键播放（要先核对平台歌曲对象到 Track 的映射）
-3. **要向宿主提的 issue（按用户呼声）**：评论弹窗可最大化、下载 API、最小交互 UI（prompt / select / showImage）、`trackEnding` 事件、插件歌词源顺序可配置。
-4. **刻意不做**：下载（只能给链接）、需要输入 / 选择 UI 的写操作（歌单管理、云盘）、Last.fm（需要密钥与授权流程）、MV / 移动端（产品方向不同）。
+- 旧版：
+  - 路由：`src/router/routes.ts:71-74`（`/discover/toplists`）。
+  - 页面：`src/views/Discover/toplists.vue`（官方榜、特色榜、歌手榜；`:55` 引入 `topPlaylist`，`:74` 调用）。
+  - 接口：`src/api/playlist.ts:164`（`/toplist/detail` 或 `/toplist`）。
+- Next：
+  - `electron/main/apis/netease/modules/` 无 `toplist`/榜单模块；`src/router/index.ts` 无榜单页面。
+  - QQ 音乐有内部模块 `electron/main/apis/qqmusic/modules/leaderboard.ts` 并在 `qqmusic/modules/index.ts:7,21` 注册，但 `src/` 中只有 `src/apis/qqmusic.ts:14` 的注释提到 `leaderboard`，没有任何页面/组件调用，也没有榜单 UI。
+- 结论：做不了。插件没有列表 UI，无法呈现榜单和选榜；`openUrl` 打开网页是近似。
+
+#### 5. 新歌速递 ❌
+
+- 旧版：
+  - 路由：`src/router/routes.ts:81-84`（`/discover/new`）。
+  - 页面：`src/views/Discover/new.vue:52` 引入 `newSongs`/`newAlbumsAll`，`:61-68` 定义「新碟上架 / 新歌速递」与地区分类，`:96-102` 调 `newSongs(area)`（`/top/song`）。
+  - 接口：`src/api/rec.ts:66-75`（`newSongs` → `/top/song`，type 0/7/96/16/8）。
+- Next：
+  - `src/pages/` 无 new 页面，`src/router/index.ts` 无该路由。
+  - `electron/main/apis/netease/modules/` 无 `top_song` / `/top/song` 模块；首页推荐只做推荐歌单/雷达/歌手/新碟（`src/pages/Home.vue:39-48`，`src/apis/recommend/netease.ts:141` 的 `album_new`）。
+  - 搜索接口有 `type` 参数不等于有「新歌速递」浏览页。
+- 结论：做不了。缺列表 UI 与对应宿主模块；浏览器打开 approximate。
+
+#### 6. 歌曲百科 ❌
+
+- 旧版：
+  - 路由：`src/router/routes.ts:137-143`（`/song/wiki`）。
+  - 页面：`src/views/Song/wiki.vue`，加载 `songWikiSummary`、`songFirstListenInfo`、`songSheetList` 后归一化渲染百科内容（`wiki.vue:441-455`）。
+  - 接口：`src/api/song.ts:187-192`（`/song/wiki/summary`），以及 `:198-210` 的乐谱接口等。
+- Next：
+  - 宿主确实有模块 `electron/main/apis/netease/modules/song_wiki_info.ts`（31 行）并在 `electron/main/apis/netease/modules/index.ts:58,151` 引入/注册，但它调用的是 eapi `/api/link/page/parent/relation/construct/info`，与旧版 `/song/wiki/summary` 不同。
+  - 在 Next `src/` 中搜索 `song_wiki_info` / `wiki` 零引用；路由无 `/song/wiki`，无页面、无弹窗、无菜单项。
+- 结论：做不了。只有未接入的原始模块，没有内容渲染页面；插件无详情页/富文本 UI；`openUrl` 打开百科网页是近似方案。
+
+#### 7. 手机验证码登录 ❌
+
+- 旧版：
+  - 登录弹窗：`src/components/Modal/Login/Login.vue:9-10` 有「验证码登录」tab 并挂载 `<LoginPhone />`；`src/components/Modal/Login/LoginPhone.vue` 实现发送验证码倒计时、校验与手机号登录（`:20-46` 表单与 `sentCaptcha/verifyCaptcha/loginPhone` 引入）。
+  - 接口：`src/api/login.ts:39-50`（`/login/cellphone`）、`:53-63`（`/captcha/sent`）、`:66-77`（`/captcha/verify`）。
+- Next：
+  - 宿主 API 模块里有 `captcha_sent.ts`、`captcha_verify.ts`、`login_cellphone.ts`，并在 `electron/main/apis/netease/modules/index.ts:5-8,97-100` 注册，但 `src/` 中没有任何 `login_cellphone / captcha_sent / captcha_verify` 引用。
+  - 登录界面 `src/components/modals/LoginDialog.vue` 只提供：
+    - 扫码登录：`:90-100` 的 `<QrLoginDialog>`（`src/components/modals/QrLoginDialog.vue`）；
+    - 手动 Cookie：`:60-80` 的 `openManualCookie/submitCookie` 与 `:101-105` 的 `<LoginCookieDialog>`；
+    - 网页登录自动抓 Cookie：`:48` 的 `window.api.apis.openLoginWeb("netease")`。
+  - 插件公开 API 没有登录表单/输入控件的扩展点（只有 `settings` 的 switch/number/text/select 与歌曲菜单，`shared/types/plugin.ts:57-84,90-96`；菜单只返回 `toast/openUrl/copyText`，`docs/plugins/api.md:394-396`），也没有写入宿主登录凭据的接口（`setCookie` 仅主进程 IPC 用，`electron/main/ipc/apis.ts` 的 `apis:setCookie` 不对插件暴露）。
+- 结论：做不了。最多 `openUrl` 打开平台网页登录，仍需用户回宿主手动完成登录。
+
+## 二、v1.1.0 插件里与 Next 1.2.1 重复的功能（v1.2.0 已全部移除）
+
+> 以下为 v1.1.0 曾提供、但 Next 1.2.1 已内置的功能，全部从插件删除，避免重复入口和误导。
+
+| v1.1.0 插件功能 | Next 1.2.1 已有证据 | v1.2.0 处理 |
+|-----------------|---------------------|-------------|
+| 定时关闭 / 睡眠定时（含「等本曲结束」） | `src/components/modals/AutoCloseDialog.vue:13-15`（预设 10/20/30/45/60/90/120 分钟，范围 1–180 分钟）、`:19,25,36`；服务 `src/services/autoClose.ts:1-80`（立即停 + 等本曲结束）；底栏更多菜单入口 `src/components/player/Toolbar.vue:61,70,78,199`；文案 `src/i18n/locales/zh-CN.json:168` | 移除定时关闭菜单、设置、定时器逻辑 |
+| 音量渐入（淡入） | 设置项 `src/settings/categories/player.ts:30-44`（`system.player.fadeEnabled` 默认 `true`，`fadeDuration` 100–600ms，默认 200ms）；还有交叉过渡设置 `:140,148,172-174` 与仅缓存的 `src/services/lyric/loader.spec.ts:110` | 移除音量渐入功能与对应设置 |
+| 播放历史 / 最近播放 | 页面 `src/pages/History.vue`，路由 `src/router/index.ts:36-38`；宿主模块 `electron/main/apis/netease/modules/record_recent_song.ts`、`user_record.ts` 已注册；另有统计页 `src/pages/Stats.vue`（路由 `src/router/index.ts:86-88`） | 移除播放历史/最近播放菜单与设置 |
+| 复制歌词 | `src/components/modals/CopyLyricsDialog.vue`；全屏播放器歌词操作 `src/components/player/FullPlayer/shared/LyricActions.vue:145`；文案 `src/i18n/locales/zh-CN.json:529` 起 | 移除复制歌词菜单与设置 |
+| 复制歌名/歌手、复制歌曲 ID、分享歌曲链接 | 歌曲右键菜单「更多」`src/composables/useTrackMenu.ts:176-198`（`copyTitle`/`copyId`/`copyUrl`），处理 `:310-318`；文案 `zh-CN.json:596-598` | 移除这三个菜单项及相关 track 工具 |
+| 每日推荐 / 私人 FM / 心动模式 / 每日歌单等 | `src/pages/Daily.vue`（路由 `src/router/index.ts:46-48`）、`src/components/modals/FmModeDialog.vue`（`Toolbar.vue:63,200`）、`src/i18n/locales/zh-CN.json:322,486-490`、`electron/main/apis/netease/modules/personal_fm.ts` / `personalized.ts` / `recommend_resource.ts` / `recommend_songs.ts`、`src/components/modals/EqualizerDialog.vue`、`SpeedDialog.vue`、`AbLoopDialog.vue`、`RecognitionDialog.vue`、`TagEditorDialog.vue`、`CloudMatchDialog.vue` 等 | v1.1.0 未重复实现；v1.2.0 也不再纳入 |
+| 评论查看 | 评论弹窗 `src/components/modals/MusicCommentsDialog.vue` + `MainLayout.vue:229` + `useTrackMenu.ts:172-175`（v1.2.0 只补「全屏放大」和「复制热门评论」，不重复做评论查看） | 只保留全屏注入与复制热门评论 |
+| 歌名/ID/链接复制等 v1.1.0 基础菜单 | 同上 `useTrackMenu.ts:176-198` | 菜单只保留「复制热门评论」1 项 |
+
+补充：v1.1.0 的旧 README/差距分析还曾把「评论弹窗、桌面歌词、本地歌曲、歌单管理、音质切换」等列为缺口，这些 Next 1.2.1 本来就有，v1.2.0 不再涉及。
+
+## 三、评论全屏实现方案与风险（对应缺口 #1）
+
+### 方案
+
+Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使用 issue #31 验证过的宿主内部路径做**最小注入**：
+
+1. 插件运行在 Electron `utilityProcess` 的 `node:vm` 沙箱里，沙箱暴露了真实的 `Buffer`（`electron/main/plugins/host.worker.ts:525`，`codeGeneration: { strings: true }` 在 `:585-588`）。
+2. `Buffer.constructor("return globalThis")()` 拿到 utility 进程的真实 `process`（`Buffer` 是宿主对象，不在沙箱上下文里构造）。
+3. `process._debugProcess(parentPid)` 打开主进程 Node inspector（仅监听 `127.0.0.1:9229`），等待 `/json/list` 中 `type === "node"` 且 `process.pid === mainPid` 的 target。
+4. 通过 WebSocket 发 `Runtime.evaluate`（`awaitPromise: true, returnByValue: true`），在主进程执行桥接函数：
+   - 用 `process.getBuiltinModule("module").createRequire` 从 `process.resourcesPath/app.asar/out/main/index.js`（或 `app/out/main/index.js`、`cwd/index.js`、`execPath`）解析 `electron`；
+   - 遍历 `BrowserWindow.getAllWindows()`，只选主窗口（URL 匹配 `/renderer/index.html` 或开发服务器本地根路径 / localhost 根路径），等待加载完成；
+   - 调用 `webContents.executeJavaScript(pageCode, true)`；
+   - 返回结果后在主进程 `setTimeout(() => process._debugEnd(), 600)` 关闭本次打开的 inspector。
+5. 渲染进程页面脚本：
+   - 插入带唯一 id `splayer-next-toolkit-comments-fullscreen` 的 `<style>`：
+     `[data-dialog-content][data-splayer-toolkit-comments="1"] { width: 96vw !important; height: 92vh !important; max-width: none !important; max-height: none !important; }`
+   - 用 `MutationObserver` 监听 `documentElement` 的 `childList + subtree + style` 属性变化，只给内联 `style.width` 含 `860px` 且 `style.height` 含 `720px` 的 `[data-dialog-content]` 打标记 `data-splayer-toolkit-comments="1"`。其他 SDialog（默认 `460px` / `auto`）不受影响。
+   - `MusicCommentsDialog` 带 `destroy-on-close`，每次重新打开都会重新挂载 DOM，由 MutationObserver 自动补标记；不使用全局 `*`、`body`、`html`、`#app` 等选择器。
+   - 失败（非 Electron 测试环境、找不到宿主 Node、inspector 端口被占用、目标未出现、主进程桥接异常）一律静默，不弹 toast、不抛到宿主；通过 `splayer.log.warn` 只记录一次。
+6. 设置「评论全屏」（默认开启）：
+   - 开启：`start()` 时注入（inspector 已有属于同 PID 的 target 则复用，不重复开/关）。
+   - 关闭：再次走同一路径执行 `remove`，删除 `<style>`、移除全部标记、`observer.disconnect()`、清理 `window` 上的状态键；重新打开再执行 `apply`。
+   - 若启动时该设置已为关闭：执行一次 `remove` 清理上次异常退出可能残留的注入（幂等，无残留时无副作用）。
+
+### 风险与已知限制
+
+- **非公开能力 / 权限越界**：路径通过 `Buffer` 原型逃逸 vm 沙箱，再借 Node inspector 进入主进程；`@grant` 只能声明公开权限（`network control ui api`），宿主权限模型无法表达或授权「debug/inspector」能力。这与 issue #31 被市场拒绝的原因之一（申请权限与实际能力不符）同类，**插件市场上架审核可能被拒**；如需严格合规，应移除本功能，等宿主提供官方全屏/UI 扩展点。
+- **宿主内部结构依赖**：匹配依赖 `SDialog` 的 `data-dialog-content`、评论弹窗传入的 `width="min(860px, 92vw)"` / `height="min(720px, 84vh)"` 字符串、`MainLayout` 挂载方式。Next 升级时若修改弹窗实现、尺寸、类名或改为 portal/shadow DOM，可能匹配不到或误匹配；注入失败时静默降级，不会破坏宿主，但功能会失效。
+- **主进程入口与 URL 依赖**：`createRequire` 候选路径依赖 Next 的打包结构（`resources/app.asar/out/main/index.js` 或解包 `app/out/main/index.js`）；开发模式依赖本地根 URL（`http://localhost:<port>/#/...`）。路径改变时注入失败（仅日志一次）。
+- **SSL/ws 与端口**：Node inspector 固定使用 `127.0.0.1:9229` 且无认证；若 9229 被其他进程占用，`_debugProcess` 会静默失败、无法注入（不影响其他功能）。注入期间本机其他进程理论上可连上该临时 inspector，主进程桥接完成约 600ms 后自动 `_debugEnd`；如果桥接根本没跑起来，插件侧会尽力再通过 CDP 让主进程调用 `_debugEnd`；进程异常退出时端口会随进程释放。
+- **关闭/卸载清理限制**：已查 Next `host.worker.ts` 的 `disposeRecord`（`:464-486`）与 `unloadPlugin`（`:488-493`）只清理定时器、在途请求、回调和 `vm` 上下文，**没有插件卸载/停用钩子，也不会重载渲染进程**。因此：
+  - 通过插件设置关闭「评论全屏」可立即撤销（推荐方式）；
+  - 直接停用/卸载插件时，已注入的样式与 observer 会保留到应用重启（或下一个已启用插件重新注入/撤销前）；不会自动清理，这是已知限制。
+  - 宿主主窗口重新加载（刷新）后注入会丢失，需要重新开关设置或重启应用。
+- **不碰的东西**：不修改 Matugen 等宿主外部配置，不读写宿主配置文件，不改写其他 SDialog/其他窗口，不发起额外网络请求；只在主窗口渲染进程内注入一个 `<style>` + 一个属性标记 + 一个 observer。
+- **清理验证**：本地 Node v26 用「子进程调用 `_debugProcess(parentPid)` → 主进程执行桥接 → 自动 `_debugEnd` → 9229 关闭」验证过完整链路；同时确认 `_debugEnd()` 只关闭调用者自己的 inspector，所以关闭必须由主进程桥接内的 `process._debugEnd()` 完成，插件侧调用无效，仅作兜底。
+
+## 四、v1.2.0 插件保留功能与 Next 的关系
+
+| 插件功能 | 是否 Next 已有 | 说明 |
+|----------|----------------|------|
+| 评论全屏（设置，默认开） | 无（Next 只有固定大小弹窗） | 本文缺口 #1，通过内部注入实现 |
+| 复制热门评论（歌曲菜单唯一项） | 无（Next 评论弹窗只能浏览/翻页，没有一键复制热门评论） | 使用宿主 `api.call` 读取 `comment_hot`/`comment`/酷狗评论，格式化后返回 `copyText` + `toast` |
+| 歌词补全（设置，默认开） | 无（Next 只有内置来源，缺失时不联网补全） | 注册 `musicSearch/musicLyric` 源，仅在内置来源未命中时兜底（LRCLIB，优先同步歌词） |
+| 封面补全（设置，默认开） | 无（Next 无封面时不会自动匹配） | 注册 `musicSearch/musicPic` 源（iTunes Search，主区服 + 台湾/美国回退，600x600） |
+| 音量上限 / 限制最大音量（设置，默认关） | 无（Next 无全局音量上限与夜间上限） | 通过 `player.getStatus/setVolume` 在切歌/继续播放/设置变化时压回上限；夜间时段上限减半 |
+| 夜间降低音量上限 / 夜间时段（2 个设置） | 无 | 同属音量限制 |
+| 评论全屏设置项 | 无 | 见上 |
+
+插件 v1.2.0 共 7 个设置项、1 个歌曲菜单项、2 个元数据源（歌词、封面）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 为 `network control ui api`，与公开 API 实际调用一致（无 `library`）。

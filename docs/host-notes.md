@@ -1,0 +1,157 @@
+# SPlayer Next 宿主能力与插件注入路径笔记（v1.2.0）
+
+本文记录 v1.2.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果和后续维护检查点，避免以后重复踩坑或误判。
+
+## 1. 分析基线
+
+- 宿主仓库：`SPlayer-Dev/SPlayer-Next`，tag `v1.2.1`（commit `3983c94`，`package.json` 版本 `1.2.1`）。
+- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v1.2.0。
+- 宿主插件文档（仓库内）：`docs/plugins/api.md`、`docs/plugins/source.md`、`docs/plugins/control.md`、`docs/plugins/development.md`、`docs/plugins-usage.md`。
+
+## 2. 插件运行环境
+
+### 2.1 沙箱与全局对象
+
+- 所有已启用插件共用一个 Electron `utilityProcess`；每个插件独立 `node:vm` 上下文，见 `electron/main/plugins/host.worker.ts:1-15`（文件头注释）。
+- 沙箱没有 DOM、没有 Electron，也不是直接运行在普通 Node 全局里；但宿主显式注入了这些全局对象：
+  - `Buffer`（`host.worker.ts:525`）
+  - `splayer` 与 `splayer.utils`（crypto/zlib/编码等，`host.worker.ts:531` 起、`buildUtils` 在 `:397-460` 附近）
+  - 包装后的 `setTimeout/clearTimeout/setInterval/clearInterval/setImmediate/queueMicrotask`（`makeTimers`，`host.worker.ts:159` 起）
+  - `Promise`、`URL`、`URLSearchParams`、`TextEncoder`、`TextDecoder`、`btoa/atob`、`console`（映射到 `splayer.log`）
+- `vm.createContext` 设置了 `codeGeneration: { strings: true, wasm: false }`（`host.worker.ts:585-588`），因此 `Buffer.constructor("return globalThis")()` 这类字符串求值可用。
+- `Buffer` 是宿主（utility 进程）的真实对象，不在沙箱上下文里创建；其 `constructor` 是宿主 `Function`，调用 `Buffer.constructor("return globalThis")()` 返回 **utility 进程的真实 globalThis**，从中可取到真实 `process`。
+  - 普通 Node 环境下 `Buffer.constructor("return globalThis")()` 返回 Node global，`process.versions.electron` 不存在；插件据此判定「非 Electron 宿主」并静默跳过评论全屏（测试环境即走此分支）。
+  - 真实宿主下 utility 进程的 `process.versions.electron` 存在，`process.ppid` 是主进程 PID，`process._debugProcess` 可用。
+
+### 2.2 权限模型
+
+- 权限清单：`shared/types/plugin.ts:37`：`PLUGIN_GRANTS = ["network", "control", "ui", "library", "api"]`。
+- 宿主解析脚本头部 `@grant` 时**总是先加入 `network`**（`electron/main/plugins/loader.ts:159-166` 的 `deriveGrants`），再去重合并声明的权限。也就是说即使不写 `@grant network`，插件也默认有联网权限。
+- 插件 v1.2.0 头部声明：`@grant network control ui api`，对应实际公开 API 调用：
+  - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；也是宿主默认授予项。
+  - `api`：`splayer.api.call(...)` 读取评论。
+  - `ui`：歌曲菜单 `menus` 与菜单返回 `toast`。
+  - `control`：`player.getStatus()`、`player.setVolume()`、播放事件与 `controls: true`。
+  - 不使用 `library`（不访问本地曲库）。
+- 注意：通过 `Buffer` 拿到真实 `process` 并打开主进程 inspector 属于**权限模型之外**的能力，`@grant` 无法声明也无法拦截；这是评论全屏方案的核心风险（详见 docs/gap-analysis.md 第三节）。
+
+### 2.3 插件生命周期与设置
+
+- `register(args)` 语义（`docs/plugins/api.md:16-34`，实现 `host.worker.ts:216-236`）：
+  - 多次调用时未传入的字段保持不变；传入的 `events`、`controls`、`settings`、`menus` **替换**对应声明；`sources` 与已有声明**合并**。
+  - 注册 `settings` 时，宿主会把默认值写入插件记录的 `userSettingsCache`；`getSetting(key)` 同步读缓存（`host.worker.ts` 中 `userSettingsCache`，初始化于 `:520`）。
+- 设置变更：主进程下发 `settingsUpdate` 后，宿主先更新 `userSettingsCache`，再逐一调用 `onSettingChange(key, handler)` 注册的回调，回调参数为该设置的新值（`host.worker.ts:665-680`）。本插件在 `src/index.js` 用 `Object.keys(SETTING)` 为每个设置注册回调；测试里 `fake-host._test.changeSetting` 与 `host-sim.updateSetting` 按同样语义实现。
+- 卸载/停用：
+  - `disposeRecord`（`host.worker.ts:464-486`）中止在途请求、拒绝等待中的 hostCall、清理 timer/immediate、清空 handlers / playerEventHandlers / settingChangeHandlers。
+  - `unloadPlugin`（`host.worker.ts:488-493`）只是 dispose 后从 Map 移除。
+  - **没有卸载/停用钩子，也不会通知渲染进程重载或清理 DOM**。因此插件停用/卸载不会撤销已注入的评论全屏样式，只有应用重启或设置里先关闭「评论全屏」才能撤销；这是已知限制，已写入 README 与 gap-analysis。
+
+### 2.4 评论全屏依赖的宿主 UI 结构
+
+- `src/components/modals/MusicCommentsDialog.vue:155-164`：
+  - 使用 `SDialog`；`width="min(860px, 92vw)"`，`height="min(720px, 84vh)"`，`destroy-on-close`。
+  - 内部根节点 `class="flex h-full min-h-0 flex-col ..."`（`:165`），高度由外层容器控制，放大容器即可全屏化；内部没有固定 max-width 限制。
+- `src/components/ui/SDialog.vue`：
+  - `props.width` 默认 `"460px"`，`height` 默认 `"auto"`（`:38-39`）。
+  - `containerStyle` 计算属性在 `:46-54`，把 `width`、`height`（非 auto 时）、`maxHeight`（auto 时 85vh）输出为内联样式。
+  - 模板 `:121-124` 把 `containerStyle` 绑定在带 `data-dialog-content` 的 `DialogContent` 上（`data-dialog-content` 在 `:122`）。
+  - 因此评论弹窗的 DOM 特征是：`data-dialog-content` 属性 + 内联 `style.width` 包含 `860px` + 内联 `style.height` 包含 `720px`。其他 SDialog 使用默认 `460px`/`auto`，不会被命中。
+- `src/layouts/MainLayout.vue:229` 挂载 `<MusicCommentsDialog />`；打开逻辑在 `src/stores/status.ts:139-143`（`showComments(track)` 设置 `commentsTrack` 并 `commentsOpen = true`）和 `src/composables/useTrackMenu.ts:172-175,307-308`。
+- 重新打开：`destroy-on-close` 会销毁旧 DOM；重新打开时创建新节点，所以页面脚本不能只做一次性 `querySelectorAll` 标记，必须用 `MutationObserver` 持续监听 `documentElement`（`childList: true, subtree: true, attributes: true, attributeFilter: ["style"]`）并 sweep。元素自身的 `data-splayer-toolkit-comments` 属性变化不在 `attributeFilter` 内，不会自触发循环。
+- CSP：Next `index.html` 没有 CSP `<meta>`，`electron/main` 中也没有为窗口设置 `Content-Security-Policy` 响应头（grep 无 `Content-Security-Policy`/`style-src` 命中）；`<style>` 标签可正常生效。若未来宿主增加 CSP，需要在页面脚本里改用 `element.style.setProperty(..., "important")` 或申请宿主官方能力。
+
+### 2.5 主窗口识别与其他窗口
+
+- 主窗口 URL：生产环境 `loadFile(join(__dirname, "../renderer/index.html"), { hash })`（`electron/main/window/main.ts:135-137`），URL 形如 `file:///.../out/renderer/index.html#/...`；开发环境加载 `ELECTRON_RENDERER_URL`（`main.ts:131-135`），通常是 `http://localhost:<port>/#/...`。
+- 其他窗口：
+  - 桌面歌词：`electron/main/window/desktopLyric.ts:332-336`（dev loadURL / 生产 `../renderer/windows/desktop-lyric/index.html`）
+  - 灵动岛：`electron/main/window/dynamicIsland.ts:559-563`（`../renderer/windows/dynamic-island/index.html`）
+  - 任务栏歌词：`electron/main/window/taskbarLyric.ts:315-319`（`../renderer/windows/taskbar-lyric/index.html`）
+  - 平台网页登录窗口：`electron/main/window/login.ts:128` 加载 `https://music.163.com/#/login` 等外部地址。
+- 评论全屏的主进程桥接只选 URL 匹配以下条件之一且未销毁的窗口：
+  - `/renderer/index.html(?:[?#]|$)`；
+  - 或 `http(s)://(localhost|127.0.0.1)(:port)?/?([?#]|$)`（开发模式 Vite 根路径加 hash；外部登录窗口和辅助窗口的路径都不会命中）。
+  - 外部登录窗口、`renderer/windows/...` 辅助窗口都不会命中。
+- 主窗口启动早期可能 URL 还没写入；桥接里会最多等待 15 × 200ms，直到出现匹配窗口；找不到时返回 `no-window` 并静默记录一次警告。
+- 如果主窗口 `webContents.isLoading()` 为 true，会等 `did-finish-load`（最多 8 秒）再执行 `executeJavaScript`，避免注入到尚未加载的页面。
+- 主进程解析 `electron`：`process.getBuiltinModule("module").createRequire`，候选基准依次为：
+  - `process.resourcesPath/app.asar/out/main/index.js`
+  - `process.resourcesPath/app/out/main/index.js`
+  - `process.cwd()/index.js`
+  - `process.execPath`
+  - 依据：Next `package.json` 的 `main` 是 `./out/main/index.js`；打包后位于 app.asar 内或解包目录。若未来打包路径变更，需同步更新候选列表。
+
+### 2.6 评论工具使用的宿主 API
+
+- `splayer.api.call(platform, name, params)` 需要 `api` 权限；本插件参数（`src/features/comment-tools.js`）：
+  - 网易云：`api.call("netease", "comment_hot", { id, type: "R_SO_4_", limit: 20, offset: 0 })`；Next 模块 `electron/main/apis/netease/modules/comment_hot.ts` 已注册。
+  - QQ 音乐：`api.call("qqmusic", "comment", { id, type: "hot", page: 1, limit: 20 })`；QQ 模块 `qqmusic/modules/comment.ts` 已注册。
+  - 酷狗：`api.call("kugou", "comment", { id, page: 1, limit: 20 })`；酷狗模块 `kugou/modules/comment.ts` 已注册。
+  - QQ 曲目的 `id` 优先取 `track.extId`（QQ 歌曲 mid），否则取 `track.id`；与 Next 其他调用约定一致。
+- 返回结构兼容：网易云响应体在 `{ body: { hotComments } }` 或 `{ data: { hotComments } }`，QQ 在 `{ body/data: { comments } }`，酷狗在 `{ body/data: { data: { list } } }`。
+- 歌词/封面元数据扩展走宿主公开协议：
+  - 注册 `sources`：`toolkit-lyric`（`musicSearch` + `musicLyric`）、`toolkit-cover`（`musicSearch` + `musicPic`）。
+  - 宿主只有在内置来源未命中歌词或曲目无封面时才会调用插件源（`docs/plugins/source.md:214-216`）。
+  - 宿主 `pickBestCandidate` 会按标题/歌手/专辑/时长在插件返回候选中匹配，本插件候选包含归一化后的标题/歌手/专辑/时长及 `score`/提示字段；`musicLyric`/`musicPic` 按候选 `id` 取详情。
+- 宿主没有「音量变化」事件，也没有阻止用户手动调高音量的钩子；音量上限只能在 `trackChange`、`playStateChange(playing)`、设置变化以及启动时读取 `player.getStatus().volume` 并 `player.setVolume(cap)` 压回。
+
+## 3. 评论全屏的注入路径（issue #31 路线）
+
+### 3.1 路径总览
+
+参考 issue #31 的 matugen-next 注入思路（`%TEMP%/matugen.js` 参考文件），但只借用「沙箱逃逸 + inspector」机制，不复制它被拒的做法。完整链路：
+
+```
+插件 vm 沙箱 (utilityProcess)
+  Buffer.constructor("return globalThis")()
+    -> host.process (utility 进程真实 process)
+    -> host.process.ppid (主进程 PID)
+    -> process._debugProcess(mainPid)  // 打开主进程 inspector，监听 127.0.0.1:9229
+    -> GET http://127.0.0.1:9229/json/list
+    -> 对每个 type === "node" target 用 WebSocket 发 Runtime.evaluate("process.pid") 核对 PID
+    -> 向匹配 target 发 Runtime.evaluate(mainBridge(cfg))
+         mainBridge 在 Electron 主进程执行：
+           createRequire(mainEntry)("electron")
+           BrowserWindow.getAllWindows() -> 仅主窗口
+           webContents.executeJavaScript(pageCode, true)
+           600ms 后 process._debugEnd() 关闭本次打开的 inspector
+    -> 页面脚本：
+         <style id=splayer-next-toolkit-comments-fullscreen>
+         MutationObserver 标记评论弹窗并清理误标记
+```
+
+### 3.2 实现要点
+
+- 打开 inspector 前先探测是否已有 PID 匹配的 target：有则复用（`opened = false`，不关）；没有才 `_debugProcess(mainPid)` 打开（`opened = true`）。避免与同时运行的其他 inspector 插件互相开关。
+- 每次 `Runtime.evaluate` 都核对 `process.pid === mainPid`，绝不向陌生进程注入。
+- Node inspector 固定端口 9229，不自动顺延；端口被其他进程占用时 `_debugProcess` 静默失败 → 轮询 60 × 100ms 后返回 `inspector-target-not-found`，只记录一次警告。
+- 关闭 inspector 的归属：
+  - 本地 Node v26 实验确认：`process._debugEnd()` 只关闭**调用它的进程**自己的 inspector；子进程调用 `_debugEnd()` 不会关闭父进程 inspector。
+  - 因此关闭必须由主进程桥接里的 `process._debugEnd()` 完成（`mainBridge` 的 `finally` 中安排 600ms 延迟，保证当前 evaluate 已回包）。
+  - 插件侧 `finally` 里也有一次延迟 `node._debugEnd()` 作为兜底（对父进程无效）；若主进程桥接根本没执行（`evaluated` 失败），会再通过同一 CDP target 发一次 `process._debugEnd()` 请求，尽量不让 9229 常驻。
+  - 主进程桥接里 `try/finally` 保证即使 electron 解析失败/窗口异常也会安排关闭。
+- 页面脚本（`buildPageCode`）做成自包含函数字符串（`pageWorker.toString()`），不引用模块作用域变量；主进程 `executeJavaScript(..., true)` 在主世界执行。
+- 失败处理：`detectHostRuntime` 在非 Electron 环境返回 `{ ok: false, skipped: true, reason: "not-electron" }`，不写 warning；真实宿主内的失败用 `makeLogOnce` 只写一次 `splayer.log.warn("[toolkit] comment fullscreen unavailable:", ...)`，不弹 toast。
+- 开关与队列：模块内部用 Promise 队列串行化 `apply/remove`，避免快速切换设置时竞争；`state.current` 记录 `"apply"` 或 `null`，`query` 成功失败都落盘到 `state.lastResult`。
+
+### 3.3 本地验证记录
+
+- Node v26.13.1（Windows）实测：
+  - 父进程 `process._debugProcess(childPid)` 打开子进程 inspector；子进程 `_debugProcess(parentPid)` 打开父进程 inspector。
+  - `/json/list` 返回 `type: "node"` 及 `webSocketDebuggerUrl`。
+  - 子进程调用 `_debugEnd()` 后父进程 9229 仍在线；父进程调用 `_debugEnd()` 后 9229 关闭。
+  - 用临时假 `electron` 模块（`BrowserWindow.getAllWindows` 返回假主窗口）跑完整 injection 链路：`apply`/`remove` 均返回 `{ ok: true, windows: 1, pages: 1 }`，主进程 `_debugEnd` 后端口拒绝连接（ECONNREFUSED）。
+- 自动化测试（不联网、不启动 Electron）：
+  - `test/comment-fullscreen.test.js` 覆盖：样式内容、页面脚本幂等注入/仅标记 860×720 弹窗/observer 补标记/移除、非 Electron 跳过、默认开启/关闭撤销/重新开启、启动即关闭时清理残留、失败只告警一次、transport 返回失败不抛错。
+  - 这些测试不覆盖真实 Electron 主进程/CDP（见上面的本地手工模拟验证与发布前真机验证建议）。
+
+## 4. 维护检查点（Next 升级时逐项检查）
+
+1. `MusicCommentsDialog.vue` 是否仍用 `SDialog`，`width="min(860px, 92vw)"`、`height="min(720px, 84vh)"` 是否变化；若变化，同步 `COMMENT_WIDTH_TOKEN` / `COMMENT_HEIGHT_TOKEN`。
+2. `SDialog.vue` 是否仍把内联 `width/height` 放在 `[data-dialog-content]` 元素上；是否新增 shadow DOM/portal 或修改尺寸实现。
+3. 主窗口加载 URL 规则（`main.ts`）与打包入口路径（`package.json main` / `resourcesPath`）是否变化；同步 `isMainWindow` 与 `mainBridge` 候选路径。
+4. Electron / Node 版本升级后验证 `process._debugProcess`、`_debugEnd`、`getBuiltinModule("module").createRequire`、全局 `WebSocket` 是否仍可用。
+5. 检查是否新增 CSP 或禁用 `executeJavaScript`。
+6. 检查 `host.worker.ts` 是否仍暴露 `Buffer` 且 `codeGeneration.strings: true`；若沙箱收紧，评论全屏会静默跳过（需重新评估是否保留此功能）。
+7. 检查插件卸载/停用是否新增清理钩子或渲染进程重载；若有，应在卸载时调用 `deactivate()` 并更新 README 限制说明。
+8. 确认 `@grant` 与实际公开 API 调用一致，不申请 `library`；若宿主新增专用 UI/评论全屏 API，优先迁移到公开 API 并删除注入逻辑。

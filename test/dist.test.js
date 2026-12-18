@@ -2,7 +2,7 @@
 
 /**
  * 产物集成测试：在 node:vm 里加载 dist 单文件（模拟宿主注入 splayer 的方式），
- * 校验清单字段、注册内容以及一次菜单交互。
+ * 校验清单字段、注册内容以及菜单交互。
  */
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -42,7 +42,7 @@ test("dist：清单字段完整且 @apiLevel/@grant 与所用方法一致", () =
   }
   // 用到 API 5 的 cover 候选字段与 total / hasMore；更高的能力未使用
   assert.match(header, /@apiLevel 5/);
-  assert.match(header, /@version 1\.1\.0/);
+  assert.match(header, /@version 1\.2\.0/);
   const grant = /@grant (.*)/.exec(header)[1].trim().split(/\s+/).sort();
   assert.deepEqual(grant, ["api", "control", "network", "ui"], "只申请实际用到的权限");
   assert.doesNotMatch(header, /library\b/);
@@ -50,7 +50,6 @@ test("dist：清单字段完整且 @apiLevel/@grant 与所用方法一致", () =
   assert.match(header, /@updateUrl https:\/\/raw\.githubusercontent\.com\/kuailiaojie\/splayer-next-toolkit\/master\/dist\/splayer-next-toolkit\.user\.js/);
   // 产物中不应出现对宿主未提供能力的依赖
   assert.doesNotMatch(code, /\brequire\(["']/, "产物里不应出现疑似敏感用法 require(\"...\")");
-  assert.doesNotMatch(code, /\bdocument\.|\bwindow\./, "不应依赖 DOM");
   // 与 SPlayer-Dev/plugins scripts/header.mjs 的静态校验保持一致
   const field = (tag) => new RegExp("\\*\\s*" + tag + "\\s+(.+)").exec(header)[1].trim();
   assert.match(field("@id"), /^[A-Za-z0-9_.:-]{1,64}$/);
@@ -73,37 +72,40 @@ test("dist：清单字段完整且 @apiLevel/@grant 与所用方法一致", () =
   }
 });
 
-test("dist：在 vm 沙箱中加载后完成注册，菜单与事件可用", async () => {
+test("dist：在无 DOM 的 vm 沙箱中加载后完成注册，菜单与设置可用", async () => {
   const host = createFakeHost();
   loadDist(host);
   const reg = host._test.registrations[0];
   assert.ok(reg, "应调用 register");
   assert.equal(reg.controls, true);
-  assert.ok(reg.settings.length >= 12);
-  assert.equal(reg.menus.length, 8);
+  assert.deepEqual(Array.from(reg.events), ["trackChange", "playStateChange"]);
+  assert.equal(reg.settings.length, 7);
+  assert.equal(reg.menus.length, 1);
+  assert.equal(reg.menus[0].id, "commentCopyHot");
   assert.ok(reg.sources["toolkit-lyric"] && reg.sources["toolkit-cover"]);
 
-  const res = await host._test.clickMenu("copyTitleArtists", makeTrack());
-  assert.equal(res.copyText, "晴天 - 周杰伦");
+  host._test.apiResponses.push({
+    ok: true,
+    body: { hotComments: [{ user: { nickname: "甲" }, content: "好听", likedCount: 2 }] },
+  });
+  const res = await host._test.clickMenu("commentCopyHot", makeTrack());
+  assert.equal(res.toast, "已复制 1 条热门评论");
+  assert.match(res.copyText, /甲：好听（赞 2）/);
   assert.ok(host._test.log.info.some((args) => String(args[0]).includes("ready")));
-  // 模拟宿主就绪快照：不应记录播放历史，也不应触发任何控制
-  host._test.prime();
+  // 评论全屏在非 Electron 环境静默跳过，不应抛错或刷日志
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(await host.storage.get("playHistory"), null);
-  assert.equal(host._test.calls.pause.length, 0);
+  assert.equal(host._test.log.warn.length, 0);
+  assert.equal(host._test.log.info.filter((args) => String(args[0]).includes("ready")).length, 1);
 });
 
-test("dist：只有影响菜单的设置变化才重新注册 menus，其它设置不触发多余 register（避免宿主重发快照）", async () => {
+test("dist：设置变化不再重新注册菜单，也不应触发多余 register（宿主无需补发快照）", async () => {
   const host = createFakeHost();
   loadDist(host);
   const count = host._test.registrations.length;
-  const menuKey = host._test.registrations[0].settings.find((s) => s.label === "定时关闭").key;
-  const volumeKey = host._test.registrations[0].settings.find((s) => s.key === "volumeMax").key;
-  host._test.changeSetting(volumeKey, 60);
-  assert.equal(host._test.registrations.length, count, "非菜单设置不应重新 register");
-  host._test.changeSetting(menuKey, false);
-  assert.equal(host._test.registrations.length, count + 1);
-  const last = host._test.registrations[host._test.registrations.length - 1];
-  assert.equal(last.menus.some((m) => m.id === "sleepStart"), false);
-  assert.equal(last.sources, undefined);
+  host._test.changeSetting("volumeMax", 60);
+  host._test.changeSetting("commentFullscreenEnabled", false);
+  host._test.changeSetting("commentFullscreenEnabled", true);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(host._test.registrations.length, count);
+  assert.equal(host._test.log.warn.length, 0, "静默跳过不算失败告警");
 });

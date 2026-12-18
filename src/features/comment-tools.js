@@ -1,16 +1,13 @@
 "use strict";
 
 /**
- * 评论工具：读取内置平台的热门评论并复制为文本。
- *
- * 背景：宿主当前评论界面是固定尺寸的 SDialog（见 README 的「评论全屏」核对），
- * 插件 API 没有打开/调整宿主 UI 的能力，所以无法把宿主评论改成全屏。
- * 这里提供插件侧能做到的替代：通过官方 api.call 读取热门评论后一键复制，
- * 方便粘贴到全屏笔记 / 弹幕工具；只读、不发送评论、不改动账号数据。
+ * 复制热门评论：宿主评论弹窗只能逐条看/手动选中，没有一键复制整条热门评论的能力。
+ * 本模块通过官方 api.call 读取热门评论并复制为纯文本；只读、不发送评论、不改动账号数据。
+ * 评论弹窗放大到接近全屏由 comment-fullscreen 模块负责。
  *
  * 用到的宿主方法：register.menus(2, ui)、on("menuClick")(2, ui)、api.call(4, api)。
  */
-const { MENU, PLATFORM_NAME } = require("../core/constants");
+const { MENU } = require("../core/constants");
 const { artistsText } = require("../core/track");
 
 const MAX_COMMENTS = 20;
@@ -108,7 +105,7 @@ function createCommentTools(ctx) {
       return { ok: false, reason: "api", error: response && response.error };
     }
     const comments = normalizeComments(track.source, response);
-    return { ok: true, comments: comments, platformName: PLATFORM_NAME[track.source] || track.source };
+    return { ok: true, comments: comments };
   }
 
   async function onMenuClick(menuId, track) {

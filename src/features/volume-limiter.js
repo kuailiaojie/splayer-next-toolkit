@@ -6,8 +6,9 @@
  * - 夜间：在 volumeNightRange（"HH:MM-HH:MM"，支持跨零点）内，上限降为「音量上限」的一半。
  *
  * 宿主没有“音量变化”事件，也没有阻止用户调高音量的钩子，所以只能在
- * 切歌 / 恢复播放时读取 getStatus().volume 并把超限的音量压回上限。
- * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)。
+ * 切歌 / 恢复播放 / 设置变化时读取 getStatus().volume 并把超限的音量压回上限。
+ * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)、
+ * player.on("trackChange"/"playStateChange")(2)。
  */
 const { SETTING } = require("../core/constants");
 
@@ -72,7 +73,7 @@ function createVolumeLimiter(ctx) {
     return { cap: dayCap, reason: "day" };
   }
 
-  /** 按当前上限约束任意音量（未启用上限时仅做 0~1 夹取）；供音量渐入等模块复用，避免互相打架 */
+  /** 按当前上限约束任意音量（未启用上限时仅做 0~1 夹取） */
   function capVolume(value) {
     const v = Number(value);
     const volume = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;

@@ -1,7 +1,7 @@
 {
   "name": "splayer-next-toolkit",
-  "version": "1.1.0",
-  "description": "SPlayer Next 综合增强插件：菜单一键定时关闭、播放记录、歌曲链接 / 热门评论 / 歌词复制、歌词/封面补全、音量渐入与上限",
+  "version": "1.2.0",
+  "description": "SPlayer Next 增强插件：只补宿主没有的评论全屏、复制热门评论、歌词/封面补全、音量上限与夜间限制",
   "private": true,
   "type": "commonjs",
   "license": "MIT",

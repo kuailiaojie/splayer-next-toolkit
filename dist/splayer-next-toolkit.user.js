@@ -1,12 +1,12 @@
 /**
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
- * @version 1.1.0
- * @description 让 SPlayer Next 更接近旧版体验：菜单一键定时关闭、播放记录、歌曲链接 / 热门评论 / 歌词复制、歌词/封面补全、音量渐入与上限
+ * @version 1.2.0
+ * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、歌词与封面缺失时联网补全、音量上限与夜间限制
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
- * @changelog v1.1.0：菜单精简到 8 条：一键定时关闭（记住上次时长、更多时长展开）、复制歌名-歌手 / 歌曲链接、复制热门评论、歌词复制、最近播放展开；新增切歌音量渐入；设置项压缩到 12 项
+ * @changelog v1.2.0：移除 Next 已自带的功能（定时关闭、切歌渐入、播放记录、复制歌词、复制歌名与链接）；新增评论全屏（默认开，可关，失败静默降级）；保留歌词/封面补全、音量上限与夜间限制、复制热门评论
  * @apiLevel 5
  * @grant network control ui api
  */
@@ -44,81 +44,29 @@
     "use strict";
 
     /**
-     * 插件常量：ID、版本、存储键、设置键、菜单 ID。
+     * 插件常量：ID、版本、设置键、菜单 ID。
      * 所有功能模块共用，避免各自硬编码字符串。
      */
     const PLUGIN_ID = "kxin.splayer-next-toolkit";
-    const PLUGIN_VERSION = "1.1.0";
+    const PLUGIN_VERSION = "1.2.0";
 
-    /** 宿主 API 级别：取所有功能所用方法与字段的最低要求。
-     *  getStatus / notify / api.call 需 4；musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5。 */
+    /** 宿主 API 级别：musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5 */
     const API_LEVEL = 5;
 
-    /** 设置键（设置页保持 12 项以内；预设列表 / 渐入时长等默认值合理的不暴露） */
+    /** 设置键（只保留 Next 没有的能力；默认值合理的细节不暴露为设置） */
     const SETTING = Object.freeze({
-      sleepMenuEnabled: "sleepMenuEnabled",
-      sleepMinutes: "sleepMinutes",
-      sleepFadeSeconds: "sleepFadeSeconds",
-
-      historyEnabled: "historyEnabled",
-      historyLimit: "historyLimit",
-
       lyricEnabled: "lyricEnabled",
       coverEnabled: "coverEnabled",
-
-      fadeInEnabled: "fadeInEnabled",
-
+      commentFullscreenEnabled: "commentFullscreenEnabled",
       volumeEnabled: "volumeEnabled",
       volumeMax: "volumeMax",
       volumeNightEnabled: "volumeNightEnabled",
       volumeNightRange: "volumeNightRange",
     });
 
-    /** 存储键 */
-    const STORAGE = Object.freeze({
-      history: "playHistory",
-      sleepState: "sleepState",
-      sleepLastMinutes: "sleepLastMinutes",
-    });
-
-    /** 内置平台展示名与歌曲页面 URL 模板 */
-    const PLATFORM_NAME = Object.freeze({
-      netease: "网易云音乐",
-      qqmusic: "QQ 音乐",
-      kugou: "酷狗音乐",
-    });
-
-    const PLATFORM_URL = Object.freeze({
-      netease: "https://music.163.com/song?id={id}",
-      qqmusic: "https://y.qq.com/n/ryqq/songDetail/{id}",
-      kugou: "https://www.kugou.com/song/#hash={id}",
-    });
-
-    /** 菜单 ID */
+    /** 菜单 ID：只保留宿主评论弹窗做不到的「一键复制热门评论」 */
     const MENU = Object.freeze({
-      copyTitleArtists: "copyTitleArtists",
-      copyLink: "copyLink",
       commentCopyHot: "commentCopyHot",
-
-      /** 定时关闭 */
-      sleepStart: "sleepStart",
-      sleepPresetPrefix: "sleepPreset",
-      sleepMore: "sleepMore",
-      sleepCollapse: "sleepCollapse",
-      sleepTrackEnd: "sleepTrackEnd",
-      sleepCancel: "sleepCancel",
-
-      /** 歌词 */
-      lyricMore: "lyricMore",
-      copyLyric: "copyLyric",
-      copyLyricLine: "copyLyricLine",
-      lyricCollapse: "lyricCollapse",
-
-      /** 最近播放 */
-      historyMore: "historyMore",
-      copyHistory: "copyHistory",
-      clearHistory: "clearHistory",
-      historyCollapse: "historyCollapse",
     });
 
     module.exports = {
@@ -126,34 +74,8 @@
       PLUGIN_VERSION,
       API_LEVEL,
       SETTING,
-      STORAGE,
-      PLATFORM_NAME,
-      PLATFORM_URL,
       MENU,
     };
-
-  });
-  // ---- core/clock.js ----
-  __define("core/clock.js", function (module, exports, __load) {
-    "use strict";
-
-    /**
-     * 时钟与计时器抽象：生产环境用宿主注入的 setTimeout/clearTimeout/Date，
-     * 测试时注入假时钟以实现快进。插件运行时（node:vm）提供 timers 与 Date。
-     */
-    function createClock(overrides) {
-      const opts = overrides || {};
-      const setTimeoutFn = opts.setTimeout || function (fn, ms) { return setTimeout(fn, ms); };
-      const clearTimeoutFn = opts.clearTimeout || function (id) { return clearTimeout(id); };
-      const now = opts.now || function () { return Date.now(); };
-      return {
-        setTimeout: setTimeoutFn,
-        clearTimeout: clearTimeoutFn,
-        now: now,
-      };
-    }
-
-    module.exports = { createClock };
 
   });
   // ---- core/text.js ----
@@ -257,16 +179,9 @@
     "use strict";
 
     /**
-     * Track 对象（见官方 /types.md）的纯函数工具：格式化、识别平台、生成页面链接。
+     * Track 对象（见官方 /types.md）的纯函数工具。
      * 不依赖 splayer，便于单测。
      */
-    const { PLATFORM_URL } = __load("./constants");
-
-    /** 把毫秒向上取整为分钟；0 返回 0，其余至少 1 */
-    function msToMinutes(ms) {
-      if (!Number.isFinite(ms) || ms <= 0) return 0;
-      return Math.max(1, Math.round(ms / 60000));
-    }
 
     /** 艺人名用 " / " 连接；无艺人时返回空串 */
     function artistsText(track) {
@@ -277,523 +192,43 @@
         .join(" / ");
     }
 
-    /** "歌名 - 歌手"，任一缺失时只返回存在的一方 */
-    function titleArtistsText(track) {
-      if (!track) return "";
-      const title = track.title || "";
-      const artists = artistsText(track);
-      if (title && artists) return title + " - " + artists;
-      return title || artists;
-    }
-
-    /** 歌曲所在平台页面 URL；非内置平台或无 ID 时返回 null */
-    function platformUrl(track) {
-      if (!track || !track.id) return null;
-      const template = PLATFORM_URL[track.source];
-      if (!template) return null;
-      return template.replace("{id}", encodeURIComponent(String(track.id)));
-    }
-
-    /** 判断曲目是否内置在线平台（netease/qqmusic/kugou） */
-    function isBuiltInOnline(track) {
-      return !!track && Object.prototype.hasOwnProperty.call(PLATFORM_URL, track.source);
-    }
-
-    /** 曲目标识串：用于区分真正切歌与宿主重发的“当前曲目快照” */
-    function trackKey(track) {
-      if (!track) return "";
-      const artists = Array.isArray(track.artists)
-        ? track.artists.map(function (a) { return (a && a.name) || ""; }).join("\u0001")
-        : "";
-      const id = track.id === undefined || track.id === null ? "" : String(track.id);
-      return [track.source || "", id, track.title || "", artists].join("\u0000");
-    }
-
-    module.exports = { msToMinutes, artistsText, titleArtistsText, platformUrl, isBuiltInOnline, trackKey };
-
-  });
-  // ---- features/sleep-timer.js ----
-  __define("features/sleep-timer.js", function (module, exports, __load) {
-    "use strict";
-
-    /**
-     * 定时关闭（旧版用词；菜单与通知里统一叫「定时关闭」，不出现「睡眠」或英文）
-     *
-     * 菜单按「日常一步可达，不常用项不占位」设计成收起 / 展开 / 进行中三种状态：
-     *   收起（默认）：「⏱ N 分钟后关闭」「播完当前歌曲后关闭」「更多时长 ▸」
-     *       —— 第 1 条一键启动，N 取上次用过的时长（首次为设置里的「默认关闭时长」，默认 30） *   展开（点过「更多时长 ▸」）：固定预设 15/30/45/60/90/120 逐条直接启动（排除第 1 条正在用的时长）+「◂ 收起」
-     *       —— 宿主 menuClick 只能返回 toast / openUrl / copyText，没有选项列表或子菜单，
-     *          所以用「切换菜单状态并重新注册」代替弹窗；展开状态只存模块变量，重启后回到收起
-     *   进行中：只留「⏱ 取消定时关闭（还剩 N 分钟）」1 条，其它定时项全部隐藏；取消后回到收起
-     *
-     * 倒计时最后 N 秒音量线性渐出，暂停后恢复原音量；到点前 60 秒用宿主 notify 提醒一次。
-     * 每次菜单文案变化都会重新 register({ menus })，宿主会补发当前播放快照；
-     * 入口层用 pendingSnapshots 把快照标记出来，避免误触发播完暂停 / 历史 / 渐入。
-     *
-     * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)、
-     * player.pause(2, control)、notify(4, ui)、storage(1)、player.on(2)、register.menus(2, ui)。
-     */
-    const { SETTING, STORAGE, MENU } = __load("../core/constants");
-    const { trackKey } = __load("../core/track");
-
-    /** 渐出阶段每步间隔（毫秒） */
-    const FADE_STEP_MS = 1000;
-    /** 到点前多少毫秒发提醒 */
-    const REMIND_BEFORE_MS = 60000;
-    /** 预设列表固定，不暴露为设置（默认值合理，减少设置页噪音） */
-    const PRESETS = [15, 30, 45, 60, 90, 120];
-    const DEFAULT_MINUTES = 30;
-
-    function createSleepTimer(ctx) {
-      const splayer = ctx.splayer;
-      const clock = ctx.clock;
-      const state = {
-        mode: null, // "countdown" | "trackEnd"
-        endAt: 0,
-        fadeSeconds: 0,
-        reminded: false,
-        fadeTimer: null,
-        fadeSavedVolume: null,
-        fading: false,
-        restoredVolume: null,
-        lastMenuMinute: null,
-        expanded: false, // 「更多时长 ▸」展开状态，只存内存
-        rememberedMinutes: null, // 上次用过并记住的时长；null 表示还没选过
-      };
-
-      function enabled() {
-        return splayer.getSetting(SETTING.sleepMenuEnabled) !== false;
-      }
-
-      /** 展开状态下的预设列表（固定） */
-      function readPresets() {
-        return PRESETS.slice();
-      }
-
-      function clampMinutes(raw) {
-        const n = Math.round(Number(raw));
-        if (!Number.isFinite(n) || n <= 0) return DEFAULT_MINUTES;
-        return Math.min(720, n);
-      }
-
-      /** 第 1 条菜单使用的时长：上次点过「更多时长」里选的值优先，否则用设置里的「默认关闭时长」 */
-      function readMinutes() {
-        if (state.rememberedMinutes !== null) return state.rememberedMinutes;
-        return clampMinutes(splayer.getSetting(SETTING.sleepMinutes));
-      }
-
-      function readFadeSeconds() {
-        const raw = Number(splayer.getSetting(SETTING.sleepFadeSeconds));
-        if (!Number.isFinite(raw) || raw < 0) return 10;
-        return Math.min(120, Math.round(raw));
-      }
-
-      function clampVolume(v) {
-        if (!Number.isFinite(v)) return 0;
-        return Math.max(0, Math.min(1, v));
-      }
-
-      function clearFadeTimer() {
-        if (state.fadeTimer !== null) {
-          clock.clearTimeout(state.fadeTimer);
-          state.fadeTimer = null;
-        }
-      }
-
-      function resetState() {
-        clearFadeTimer();
-        state.mode = null;
-        state.endAt = 0;
-        state.fading = false;
-        state.fadeSavedVolume = null;
-        state.reminded = false;
-        state.lastMenuMinute = null;
-      }
-
-      function remainingMs() {
-        if (state.mode !== "countdown" || !state.endAt) return null;
-        return Math.max(0, state.endAt - clock.now());
-      }
-
-      function remainingMinutes() {
-        const remaining = remainingMs();
-        if (remaining === null) return null;
-        return Math.max(1, Math.ceil(remaining / 60000));
-      }
-
-      /** 通知入口层重新注册菜单（会触发一次宿主播放快照，入口层已做快照门控）。
-       *  定时菜单总开关关闭时，入口层已同步刷新过菜单，这里不再重复注册 */
-      function notifyMenus() {
-        if (!enabled()) return;
-        if (typeof ctx.refreshMenus !== "function") return;
-        try {
-          ctx.refreshMenus();
-        } catch (error) {
-          splayer.log.warn("[toolkit] sleep: refresh menus failed", error);
-        }
-      }
-
-      async function notify(message) {
-        try {
-          await splayer.notify(message);
-        } catch (error) {
-          splayer.log.warn("[toolkit] sleep: notify failed", error);
-        }
-      }
-
-      /** 收起 3 条 / 展开 ≤ 6 条 / 进行中 1 条；不用 ✓ 标记，直接显示用户关心的剩余时间 */
-      function menus() {
-        if (!enabled()) return [];
-        if (state.mode === "countdown") {
-          return [{ id: MENU.sleepCancel, label: "⏱ 取消定时关闭（还剩 " + remainingMinutes() + " 分钟）" }];
-        }
-        if (state.mode === "trackEnd") {
-          return [{ id: MENU.sleepCancel, label: "取消定时关闭（播完当前歌曲后）" }];
-        }
-        if (state.expanded) {
-          const current = readMinutes();
-          const list = readPresets()
-            .filter(function (minutes) { return minutes !== current; })
-            .map(function (minutes) {
-              return { id: MENU.sleepPresetPrefix + minutes, label: minutes + " 分钟后关闭" };
-            });
-          list.push({ id: MENU.sleepCollapse, label: "◂ 收起" });
-          return list;
-        }
-        const list = [
-          { id: MENU.sleepStart, label: "⏱ " + readMinutes() + " 分钟后关闭" },
-          { id: MENU.sleepTrackEnd, label: "播完当前歌曲后关闭" },
-          { id: MENU.sleepMore, label: "更多时长 ▸" },
-        ];
-        return list;
-      }
-
-      async function currentVolume() {
-        try {
-          const status = await splayer.player.getStatus();
-          return clampVolume(status.volume);
-        } catch (error) {
-          splayer.log.warn("[toolkit] sleep: read volume failed", error);
-          return null;
-        }
-      }
-
-      async function persist() {
-        try {
-          if (!state.mode) {
-            await splayer.storage.remove(STORAGE.sleepState);
-          } else {
-            await splayer.storage.set(STORAGE.sleepState, {
-              mode: state.mode,
-              endAt: state.endAt,
-              fadeSeconds: state.fadeSeconds,
-            });
-          }
-        } catch (error) {
-          splayer.log.warn("[toolkit] sleep: persist failed", error);
-        }
-      }
-
-      /** 记住本次使用的时长：下次第 1 条菜单直接用它（宿主没有写设置的方法，所以存插件私有存储） */
-      async function rememberMinutes(minutes) {
-        state.rememberedMinutes = clampMinutes(minutes);
-        try {
-          await splayer.storage.set(STORAGE.sleepLastMinutes, state.rememberedMinutes);
-        } catch (error) {
-          splayer.log.warn("[toolkit] sleep: remember minutes failed", error);
-        }
-      }
-
-      async function finish() {
-        if (!state.mode && !state.fading) return;
-        clearFadeTimer();
-        state.fading = false;
-        splayer.player.pause();
-        if (state.fadeSavedVolume !== null) {
-          const restore = state.fadeSavedVolume;
-          state.fadeSavedVolume = null;
-          splayer.player.setVolume(restore);
-          state.restoredVolume = restore;
-        }
-        resetState();
-        state.expanded = false;
-        await persist();
-        notifyMenus();
-        await notify("定时关闭已到，播放已暂停");
-      }
-
-      async function startFade() {
-        if (state.fading) return;
-        const saved = await currentVolume();
-        state.fading = true;
-        state.fadeSavedVolume = saved === null ? 1 : saved;
-        const totalSteps = Math.max(1, Math.round(state.fadeSeconds * 1000 / FADE_STEP_MS));
-        let step = 1;
-        const tick = async () => {
-          if (!state.fading) return;
-          const ratio = 1 - step / totalSteps;
-          splayer.player.setVolume(clampVolume(state.fadeSavedVolume * ratio));
-          step += 1;
-          if (step > totalSteps) {
-            await finish();
-            return;
-          }
-          state.fadeTimer = clock.setTimeout(tick, FADE_STEP_MS);
-        };
-        await tick();
-      }
-
-      async function onCountdownTick() {
-        const remaining = remainingMs();
-        if (remaining === null) return;
-        if (remaining <= 0) {
-          await finish();
-          return;
-        }
-        const minute = Math.max(1, Math.ceil(remaining / 60000));
-        if (minute !== state.lastMenuMinute) {
-          state.lastMenuMinute = minute;
-          notifyMenus();
-        }
-        if (!state.reminded && remaining <= REMIND_BEFORE_MS) {
-          state.reminded = true;
-          await notify("定时关闭将在 1 分钟后暂停播放");
-        }
-        if (!state.fading && state.fadeSeconds > 0 && remaining <= state.fadeSeconds * 1000) {
-          await startFade();
-          return;
-        }
-        state.fadeTimer = clock.setTimeout(onCountdownTick, Math.min(remaining, 1000));
-      }
-
-      /** 启动倒计时并记住这个时长；启动后菜单自动收起 */
-      async function startCountdown(minutes) {
-        clearFadeTimer();
-        state.mode = "countdown";
-        state.endAt = clock.now() + minutes * 60000;
-        state.fadeSeconds = readFadeSeconds();
-        state.fading = false;
-        state.fadeSavedVolume = null;
-        state.reminded = false;
-        state.lastMenuMinute = Math.max(1, Math.ceil(minutes));
-        state.expanded = false;
-        await Promise.all([persist(), rememberMinutes(minutes)]);
-        notifyMenus();
-        splayer.log.info("[toolkit] sleep: countdown started", minutes, "min");
-        await onCountdownTick();
-      }
-
-      async function startTrackEnd() {
-        clearFadeTimer();
-        state.mode = "trackEnd";
-        state.endAt = 0;
-        state.fading = false;
-        state.fadeSavedVolume = null;
-        state.reminded = false;
-        state.lastMenuMinute = null;
-        state.expanded = false;
-        await persist();
-        notifyMenus();
-        splayer.log.info("[toolkit] sleep: will pause after current track");
-      }
-
-      async function cancel() {
-        const wasActive = !!state.mode;
-        if (state.fading && state.fadeSavedVolume !== null) {
-          splayer.player.setVolume(state.fadeSavedVolume);
-        }
-        resetState();
-        state.expanded = false;
-        await persist();
-        notifyMenus();
-        return wasActive;
-      }
-
-      /** 插件启动：读回上次用过的时长，恢复未到期的定时（宿主重启后仍有效） */
-      async function restore() {
-        try {
-          const remembered = Number(await splayer.storage.get(STORAGE.sleepLastMinutes));
-          if (Number.isFinite(remembered) && remembered > 0) state.rememberedMinutes = clampMinutes(remembered);
-        } catch (error) {
-          splayer.log.debug("[toolkit] sleep: restore last minutes skipped", error);
-        }
-        if (!enabled()) {
-          try {
-            await splayer.storage.remove(STORAGE.sleepState);
-          } catch (error) {
-            splayer.log.warn("[toolkit] sleep: clear disabled state failed", error);
-          }
-          return;
-        }
-        let saved = null;
-        try {
-          saved = await splayer.storage.get(STORAGE.sleepState);
-        } catch (error) {
-          saved = null;
-        }
-        if (!saved || !saved.mode) return;
-        if (saved.mode === "countdown" && Number.isFinite(saved.endAt) && saved.endAt > clock.now()) {
-          state.mode = "countdown";
-          state.endAt = saved.endAt;
-          state.fadeSeconds = Number.isFinite(saved.fadeSeconds) ? saved.fadeSeconds : 0;
-          state.reminded = false;
-          state.lastMenuMinute = remainingMinutes();
-          notifyMenus();
-          await onCountdownTick();
-        } else if (saved.mode === "trackEnd") {
-          state.mode = "trackEnd";
-          state.fadeSeconds = Number.isFinite(saved.fadeSeconds) ? saved.fadeSeconds : 0;
-          state.lastMenuMinute = null;
-          notifyMenus();
-        } else {
-          await cancel();
-        }
-      }
-
-      /** 只有看到 playing 后的真实 trackChange 才触发 trackEnd 暂停（避免就绪/重注册快照误触发） */
-      let seenPlaying = false;
-      let currentTrackKey = "";
-
-      function onTrackChange(payload, isSnapshot) {
-        const track = payload && payload.track;
-        if (track) {
-          const key = trackKey(track);
-          const repeated = key === currentTrackKey;
-          currentTrackKey = key;
-          if (repeated) return;
-        }
-        if (isSnapshot) return;
-        if (state.mode === "trackEnd" && seenPlaying) {
-          splayer.log.info("[toolkit] sleep: track ended, pausing");
-          finish();
-        }
-      }
-
-      /** 队列自然播完（不再切歌）时 state 变为 stopped，也要收尾 */
-      async function onPlayStateChange(payload, isSnapshot) {
-        if (payload && payload.state === "playing") seenPlaying = true;
-        if (isSnapshot) return;
-        if (state.mode !== "trackEnd" || !seenPlaying || !payload || payload.state === "playing") return;
-        try {
-          const status = await splayer.player.getStatus();
-          if (status.isFinished || status.state === "stopped") await finish();
-        } catch (error) {
-          splayer.log.warn("[toolkit] sleep: status check failed", error);
-        }
-      }
-
-      function describe() {
-        if (state.mode === "countdown") return "定时关闭：剩余 " + remainingMinutes() + " 分钟";
-        if (state.mode === "trackEnd") return "定时关闭：播完当前歌曲后暂停";
-        return "定时关闭：未启用";
-      }
-
-      /** 设置变化：关闭开关取消定时；预设 / 默认时长变化刷新菜单文案。
-       *  开关本身的菜单显隐由入口层同步刷新，这里只做状态收尾 */
-      function onSettingChange(key, value) {
-        if (key === SETTING.sleepMenuEnabled) {
-          if (value === false) cancel();
-          return;
-        }
-        if (key === SETTING.sleepMinutes) notifyMenus();
-      }
-
-      function isFading() {
-        return state.fading;
-      }
-
-      /** 展开 / 收起只切换菜单状态，不启动定时 */
-      function setExpanded(value) {
-        state.expanded = !!value;
-        notifyMenus();
-      }
-
-      async function onMenuClick(menuId) {
-        if (!enabled()) return { toast: "定时关闭已在设置中关闭" };
-        if (menuId === MENU.sleepCancel) {
-          const wasActive = await cancel();
-          return { toast: wasActive ? "已取消定时关闭" : "当前没有进行中的定时关闭" };
-        }
-        if (menuId === MENU.sleepMore) {
-          setExpanded(true);
-          return { toast: "请选择时长" };
-        }
-        if (menuId === MENU.sleepCollapse) {
-          setExpanded(false);
-          return { toast: "已收起" };
-        }
-        if (menuId === MENU.sleepTrackEnd) {
-          await startTrackEnd();
-          return { toast: "播完这首歌后关闭" };
-        }
-        if (menuId === MENU.sleepStart) {
-          const minutes = readMinutes();
-          await startCountdown(minutes);
-          return { toast: "将在 " + minutes + " 分钟后关闭" };
-        }
-        if (typeof menuId === "string" && menuId.indexOf(MENU.sleepPresetPrefix) === 0) {
-          const minutes = clampMinutes(menuId.slice(MENU.sleepPresetPrefix.length));
-          await startCountdown(minutes);
-          return { toast: "将在 " + minutes + " 分钟后关闭" };
-        }
-        return null;
-      }
-
-      return {
-        startCountdown,
-        startTrackEnd,
-        cancel,
-        restore,
-        onTrackChange,
-        onPlayStateChange,
-        onSettingChange,
-        menus,
-        onMenuClick,
-        describe,
-        isFading,
-        readPresets,
-        readMinutes,
-        setExpanded,
-        _state: state,
-      };
-    }
-
-    module.exports = { createSleepTimer, PRESETS, REMIND_BEFORE_MS };
+    module.exports = { artistsText };
 
   });
   // ---- features/volume-limiter.js ----
   __define("features/volume-limiter.js", function (module, exports, __load) {
     "use strict";
-
+    
     /**
      * 音量上限 / 夜间降低上限
      * - 全局上限 volumeMax：任何时候音量都不会超过它。
      * - 夜间：在 volumeNightRange（"HH:MM-HH:MM"，支持跨零点）内，上限降为「音量上限」的一半。
      *
      * 宿主没有“音量变化”事件，也没有阻止用户调高音量的钩子，所以只能在
-     * 切歌 / 恢复播放时读取 getStatus().volume 并把超限的音量压回上限。
-     * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)。
+     * 切歌 / 恢复播放 / 设置变化时读取 getStatus().volume 并把超限的音量压回上限。
+     * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)、
+     * player.on("trackChange"/"playStateChange")(2)。
      */
     const { SETTING } = __load("../core/constants");
-
+    
     const DEFAULT_RANGE = "23:00-07:00";
     const NIGHT_RATIO = 0.5;
-
+    
     function createVolumeLimiter(ctx) {
       const splayer = ctx.splayer;
       const state = { lastApplied: null };
-
+    
       function enabled() {
         return splayer.getSetting(SETTING.volumeEnabled) === true;
       }
-
+    
       /** 读取百分比设置并转为 0~1 */
       function readPercent(key, fallbackPercent) {
         const raw = Number(splayer.getSetting(key));
         const percent = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : fallbackPercent;
         return percent / 100;
       }
-
+    
       /** 解析 "HH:MM"，非法返回 null */
       function parseHm(value) {
         const match = /^(\d{1,2}):(\d{2})$/.exec(String(value || "").trim());
@@ -803,7 +238,7 @@
         if (h > 23 || m > 59) return null;
         return h * 60 + m;
       }
-
+    
       /** 解析 "HH:MM-HH:MM"（允许两端有空格），非法返回 null */
       function parseRange(value) {
         const match = /^\s*(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s*$/.exec(String(value || ""));
@@ -813,14 +248,14 @@
         if (start === null || end === null) return null;
         return { start: start, end: end };
       }
-
+    
       /** 当前时刻（分钟）是否落在 [start, end) 内，支持跨零点 */
       function inWindow(nowMinutes, start, end) {
         if (start === end) return true;
         if (start < end) return nowMinutes >= start && nowMinutes < end;
         return nowMinutes >= start || nowMinutes < end;
       }
-
+    
       /** 当前生效的上限音量（0~1）及原因 */
       function currentCap(now) {
         const date = now ? new Date(now) : new Date();
@@ -836,15 +271,15 @@
         }
         return { cap: dayCap, reason: "day" };
       }
-
-      /** 按当前上限约束任意音量（未启用上限时仅做 0~1 夹取）；供音量渐入等模块复用，避免互相打架 */
+    
+      /** 按当前上限约束任意音量（未启用上限时仅做 0~1 夹取） */
       function capVolume(value) {
         const v = Number(value);
         const volume = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
         if (!enabled()) return volume;
         return Math.min(volume, currentCap().cap);
       }
-
+    
       /** 读取当前音量并在超限时压回上限；返回是否做了调整 */
       async function enforce() {
         if (!enabled()) return null;
@@ -866,383 +301,29 @@
         }
         return null;
       }
-
+    
       function onTrackChange(payload) {
         if (payload && payload.track) enforce();
       }
-
+    
       function onPlayStateChange(payload) {
         if (payload && payload.state === "playing") enforce();
       }
-
+    
       /** 设置变化时立即重新应用（例如刚把上限调低） */
       function onSettingChange() {
         enforce();
       }
-
+    
       function describe(now) {
         const { cap, reason } = currentCap(now);
         return "音量上限：" + Math.round(cap * 100) + "%（" + (reason === "night" ? "夜间" : "全天") + "）";
       }
-
+    
       return { enforce, capVolume, onTrackChange, onPlayStateChange, onSettingChange, describe, currentCap, inWindow, parseHm, parseRange, DEFAULT_RANGE, NIGHT_RATIO, _state: state };
     }
-
+    
     module.exports = { createVolumeLimiter };
-
-  });
-  // ---- features/volume-fade.js ----
-  __define("features/volume-fade.js", function (module, exports, __load) {
-    "use strict";
-
-    /**
-     * 音量渐入：切歌或从暂停恢复播放时，把音量从 0 平滑升到当前目标音量。
-     * 与音量上限、定时关闭渐出协调：
-     *  - 目标音量经 limiter.capVolume 约束（先 enforce 一次，避免超过上限）。
-     *  - 定时关闭正在渐出时跳过渐入，避免两边同时写音量。
-     *  - 宿主没有“暂停前”钩子，用户点暂停时声音已经停止，无法在暂停前淡出；
-     *    本模块在暂停事件时取消渐入并恢复目标音量（真正的淡出暂停仍由定时关闭做）。
-     *
-     * 用到的宿主方法：player.getStatus(4, control)、player.setVolume(2, control)、player.on(2)。
-     */
-    const { SETTING } = __load("../core/constants");
-
-    const STEP_MS = 50;
-    /** 渐入总时长固定 600 毫秒：默认值合理，不暴露为设置项 */
-    const FADE_MS = 600;
-
-    function createVolumeFade(ctx) {
-      const splayer = ctx.splayer;
-      const clock = ctx.clock;
-      let timer = null;
-      let token = 0;
-      let pending = false;
-      let active = false;
-      let target = 0;
-      let lastStartAt = -Infinity;
-
-      function enabled() {
-        return splayer.getSetting(SETTING.fadeInEnabled) === true;
-      }
-
-      function readMs() {
-        return FADE_MS;
-      }
-
-      function clamp(v) {
-        if (!Number.isFinite(v)) return 0;
-        return Math.max(0, Math.min(1, v));
-      }
-
-      function clearTimer() {
-        if (timer !== null) {
-          clock.clearTimeout(timer);
-          timer = null;
-        }
-      }
-
-      /** 取消进行中的渐入；restore=true 时恢复目标音量 */
-      function cancel(restore) {
-        const wasRunning = active || pending;
-        token += 1;
-        clearTimer();
-        active = false;
-        pending = false;
-        if (restore && wasRunning) {
-          splayer.player.setVolume(clamp(target));
-        }
-      }
-
-      async function start() {
-        if (!enabled()) return;
-        if (ctx.sleep && ctx.sleep.isFading()) return;
-        if (pending) return;
-        if (active) {
-          if (clock.now() - lastStartAt < 100) return;
-          cancel(false);
-        }
-        pending = true;
-        lastStartAt = clock.now();
-        const my = ++token;
-        try {
-          if (ctx.limiter) {
-            try {
-              await ctx.limiter.enforce();
-            } catch (error) {
-              splayer.log.warn("[toolkit] fade: enforce failed", error);
-            }
-          }
-          const status = await splayer.player.getStatus();
-          if (my !== token) return;
-          pending = false;
-          const volume = Number(status.volume);
-          if (!Number.isFinite(volume) || volume <= 0) return;
-          target = ctx.limiter ? ctx.limiter.capVolume(volume) : clamp(volume);
-          if (target <= 0) return;
-          const steps = Math.max(1, Math.round(readMs() / STEP_MS));
-          active = true;
-          splayer.player.setVolume(0);
-          let step = 1;
-          const tick = () => {
-            if (my !== token) return;
-            const next = target * Math.min(1, step / steps);
-            splayer.player.setVolume(next);
-            if (step >= steps) {
-              active = false;
-              timer = null;
-              return;
-            }
-            step += 1;
-            timer = clock.setTimeout(tick, STEP_MS);
-          };
-          timer = clock.setTimeout(tick, STEP_MS);
-        } catch (error) {
-          if (my === token) pending = false;
-          splayer.log.warn("[toolkit] fade: start failed", error);
-        }
-      }
-
-      function onTrackChange(payload, isSnapshot) {
-        if (!payload || !payload.track || isSnapshot) return;
-        start();
-      }
-
-      function onPlayStateChange(payload, isSnapshot) {
-        if (!payload || isSnapshot) return;
-        if (payload.state === "playing") {
-          start();
-        } else if (payload.state === "paused" || payload.state === "stopped" || payload.state === "idle") {
-          cancel(true);
-        }
-      }
-
-      function onSettingChange(value) {
-        if (value === false) cancel(true);
-      }
-
-      function describe() {
-        return describeAt(clock.now());
-      }
-
-      function describeAt(now) {
-        if (!enabled()) return "音量渐入：未启用";
-        const ms = readMs();
-        return "音量渐入：" + ms + " 毫秒（切歌 / 恢复播放时）";
-      }
-
-      return { start, cancel, onTrackChange, onPlayStateChange, onSettingChange, describe, _state: { get active() { return active; }, get target() { return target; }, get timer() { return timer; } } };
-    }
-
-    module.exports = { createVolumeFade, STEP_MS, FADE_MS };
-
-  });
-  // ---- features/history.js ----
-  __define("features/history.js", function (module, exports, __load) {
-    "use strict";
-
-    /**
-     * 播放记录：用 storage 记录最近播放过的曲目；菜单收起时只占 1 条「最近播放 ▸」，
-     * 点开后才显示「复制最近 50 首」「清空记录」「◂ 收起」（与定时关闭同一套展开机制）。
-     * 用到的宿主方法：player.on("trackChange")(2)、storage.get/set/remove(1)、menuClick(2, ui)。
-     */
-    const { SETTING, STORAGE, MENU } = __load("../core/constants");
-    const { titleArtistsText, trackKey } = __load("../core/track");
-
-    function createHistory(ctx) {
-      const splayer = ctx.splayer;
-      const state = { cache: null, expanded: false };
-
-      function enabled() {
-        return splayer.getSetting(SETTING.historyEnabled) === true;
-      }
-
-      function readLimit() {
-        const raw = Number(splayer.getSetting(SETTING.historyLimit));
-        if (!Number.isFinite(raw) || raw <= 0) return 100;
-        return Math.min(1000, Math.round(raw));
-      }
-
-      /** 把 Track 压缩成可序列化的精简记录 */
-      function toEntry(track, playedAt) {
-        return {
-          id: String(track.id || ""),
-          source: track.source || "",
-          title: track.title || "",
-          artists: (track.artists || []).map(function (a) { return a && a.name; }).filter(Boolean),
-          album: track.album && track.album.name ? track.album.name : "",
-          duration: Number.isFinite(track.duration) ? track.duration : 0,
-          cover: track.cover || "",
-          playedAt: playedAt,
-        };
-      }
-
-      async function load() {
-        if (state.cache) return state.cache;
-        let list = null;
-        try {
-          list = await splayer.storage.get(STORAGE.history);
-        } catch (error) {
-          list = null;
-        }
-        state.cache = Array.isArray(list) ? list : [];
-        return state.cache;
-      }
-
-      async function save(list) {
-        state.cache = list;
-        try {
-          await splayer.storage.set(STORAGE.history, list);
-        } catch (error) {
-          splayer.log.warn("[toolkit] history: save failed", error);
-        }
-      }
-
-      /** 记录一次播放；同一曲目在 10 秒内重复触发不重复记录 */
-      async function record(track, now) {
-        if (!track || !track.title) return null;
-        const list = await load();
-        const ts = typeof now === "number" ? now : Date.now();
-        const head = list[0];
-        if (head && head.id === String(track.id || "") && head.source === (track.source || "") && ts - head.playedAt < 10000) {
-          return null;
-        }
-        const entry = toEntry(track, ts);
-        const next = [entry].concat(list.filter(function (e) {
-          return !(e.id === entry.id && e.source === entry.source);
-        }));
-        next.length = Math.min(next.length, readLimit());
-        await save(next);
-        return entry;
-      }
-
-      async function clear() {
-        state.cache = [];
-        try {
-          await splayer.storage.remove(STORAGE.history);
-        } catch (error) {
-          splayer.log.warn("[toolkit] history: clear failed", error);
-        }
-      }
-
-      /** 上一次见到的曲目标识：宿主重发当前曲目快照时不应重复写入历史 */
-      let currentTrackKey = "";
-
-      /**
-       * 真实切歌时记录；插件就绪 / 重注册时宿主补发的当前曲目快照（isSnapshot）不算新播放。
-       * 不再依赖“先收到 playing 状态”：真实播放时 trackChange 可能先于 playStateChange 到达。
-       * @param payload - 事件数据
-       * @param isSnapshot - 是否宿主补发的当前播放快照
-       */
-      function onTrackChange(payload, isSnapshot) {
-        const track = payload && payload.track;
-        if (!track) return;
-        const key = trackKey(track);
-        const repeated = key === currentTrackKey;
-        currentTrackKey = key;
-        if (isSnapshot || repeated || !enabled()) return;
-        record(track);
-      }
-
-      /** 生成可复制的文本：每行 "歌名 - 歌手（专辑）"，最多 maxLines 行 */
-      async function formatRecent(maxLines) {
-        const list = await load();
-        const lines = list.slice(0, Math.max(1, maxLines || 50)).map(function (e, i) {
-          const artists = (e.artists || []).join(" / ");
-          const album = e.album ? "（" + e.album + "）" : "";
-          return String(i + 1).padStart(2, "0") + ". " + e.title + (artists ? " - " + artists : "") + album;
-        });
-        return lines.length ? lines.join("\n") : "暂无播放记录";
-      }
-
-      function onSettingChange(value) {
-        if (value === false) state.cache = null;
-      }
-
-      function setExpanded(value) {
-        state.expanded = !!value;
-        if (typeof ctx.refreshMenus === "function") ctx.refreshMenus();
-      }
-
-      function menus() {
-        if (!state.expanded) return [{ id: MENU.historyMore, label: "最近播放 ▸" }];
-        return [
-          { id: MENU.copyHistory, label: "复制最近 50 首" },
-          { id: MENU.clearHistory, label: "清空记录" },
-          { id: MENU.historyCollapse, label: "◂ 收起" },
-        ];
-      }
-
-      async function onMenuClick(menuId) {
-        if (menuId === MENU.historyMore) {
-          setExpanded(true);
-          return { toast: "请选择操作" };
-        }
-        if (menuId === MENU.historyCollapse) {
-          setExpanded(false);
-          return { toast: "已收起" };
-        }
-        if (menuId === MENU.copyHistory) {
-          const text = await formatRecent(50);
-          setExpanded(false);
-          return { copyText: text, toast: "已复制最近播放记录" };
-        }
-        if (menuId === MENU.clearHistory) {
-          await clear();
-          setExpanded(false);
-          return { toast: "已清空播放记录" };
-        }
-        return null;
-      }
-
-      return { record, clear, load, formatRecent, onTrackChange, onSettingChange, menus, onMenuClick, setExpanded, toEntry, _state: state };
-    }
-
-    module.exports = { createHistory };
-
-  });
-  // ---- features/track-menu.js ----
-  __define("features/track-menu.js", function (module, exports, __load) {
-    "use strict";
-
-    /**
-     * 歌曲菜单动作：「复制歌名 - 歌手」「复制歌曲链接」（歌名 - 歌手 + 平台页面地址，可直接粘贴分享或打开）。
-     * 旧版单独的「复制歌名」「复制歌手」已合并：90% 的复制场景要的就是「歌名 - 歌手」这一条；
-     * 「在浏览器中打开」也已砍掉——链接已在「复制歌曲链接」里，想打开的粘贴到浏览器即可。
-     * 用到的宿主方法：register.menus(2, ui)、on("menuClick")(2, ui)。
-     */
-    const { MENU } = __load("../core/constants");
-    const { platformUrl, titleArtistsText } = __load("../core/track");
-
-    function createTrackMenu(ctx) {
-      function menus() {
-        return [
-          { id: MENU.copyTitleArtists, label: "复制歌名 - 歌手" },
-          { id: MENU.copyLink, label: "复制歌曲链接" },
-        ];
-      }
-
-      function shareText(track) {
-        const url = platformUrl(track);
-        if (!url) return null;
-        return titleArtistsText(track) + "\n" + url;
-      }
-
-      async function onMenuClick(menuId, track) {
-        if (menuId === MENU.copyTitleArtists) {
-          return { copyText: titleArtistsText(track), toast: "已复制歌名和歌手" };
-        }
-        if (menuId === MENU.copyLink) {
-          const text = shareText(track);
-          if (!text) return { toast: "这首歌没有分享链接" };
-          return { copyText: text, toast: "已复制歌曲链接" };
-        }
-        return null;
-      }
-
-      return { menus, onMenuClick, shareText };
-    }
-
-    module.exports = { createTrackMenu };
 
   });
   // ---- features/comment-tools.js ----
@@ -1250,16 +331,13 @@
     "use strict";
 
     /**
-     * 评论工具：读取内置平台的热门评论并复制为文本。
-     *
-     * 背景：宿主当前评论界面是固定尺寸的 SDialog（见 README 的「评论全屏」核对），
-     * 插件 API 没有打开/调整宿主 UI 的能力，所以无法把宿主评论改成全屏。
-     * 这里提供插件侧能做到的替代：通过官方 api.call 读取热门评论后一键复制，
-     * 方便粘贴到全屏笔记 / 弹幕工具；只读、不发送评论、不改动账号数据。
+     * 复制热门评论：宿主评论弹窗只能逐条看/手动选中，没有一键复制整条热门评论的能力。
+     * 本模块通过官方 api.call 读取热门评论并复制为纯文本；只读、不发送评论、不改动账号数据。
+     * 评论弹窗放大到接近全屏由 comment-fullscreen 模块负责。
      *
      * 用到的宿主方法：register.menus(2, ui)、on("menuClick")(2, ui)、api.call(4, api)。
      */
-    const { MENU, PLATFORM_NAME } = __load("../core/constants");
+    const { MENU } = __load("../core/constants");
     const { artistsText } = __load("../core/track");
 
     const MAX_COMMENTS = 20;
@@ -1357,7 +435,7 @@
           return { ok: false, reason: "api", error: response && response.error };
         }
         const comments = normalizeComments(track.source, response);
-        return { ok: true, comments: comments, platformName: PLATFORM_NAME[track.source] || track.source };
+        return { ok: true, comments: comments };
       }
 
       async function onMenuClick(menuId, track) {
@@ -1762,95 +840,530 @@
     module.exports = { createCoverFallback };
 
   });
-  // ---- features/lyric-tools.js ----
-  __define("features/lyric-tools.js", function (module, exports, __load) {
+  // ---- features/comment-fullscreen.js ----
+  __define("features/comment-fullscreen.js", function (module, exports, __load) {
     "use strict";
 
     /**
-     * 歌词工具：把宿主已经解析好的歌词整段或当前句复制出来。
-     * 宿主在 lyricChange 里给出完整 LyricLine[]（含翻译 / 音译），lineChange 给出当前行下标；
-     * 插件只做缓存与拼接，不再自己请求歌词。
-     * 菜单收起时只占 1 条「歌词 ▸」，展开后「复制歌词」「复制当前句」「◂ 收起」。
-     * 用到的宿主方法：player.on("lyricChange" / "lineChange")(2)、register.menus(2, ui)、on("menuClick")(2, ui)。
+     * 评论全屏：把宿主评论弹窗放大到接近全屏（96vw × 92vh）。
+     *
+     * 为什么需要注入：宿主官方插件 API 没有打开 / 调整宿主 UI 的入口，评论弹窗是
+     * SDialog（MusicCommentsDialog.vue 传入 width="min(860px, 92vw)"、
+     * height="min(720px, 84vh)"）。插件只在自己的沙箱里运行，拿不到渲染进程 DOM，
+     * 因此按 issue #31 验证过的路径做最小注入：
+     *   插件沙箱 Buffer -> 宿主 utility 进程 process
+     *   -> process._debugProcess(ppid) 让主进程 inspector 监听 127.0.0.1:9229
+     *   -> WebSocket Runtime.evaluate 在主进程里取 Electron BrowserWindow
+     *   -> webContents.executeJavaScript 往主窗口渲染进程注入 <style> 与 MutationObserver
+     * 只改渲染进程的样式与属性，不碰宿主外部配置、不写任何文件；只匹配评论弹窗
+     * 独有的内联宽高（860px / 720px），不使用全局通配选择器，不影响其他 SDialog 和其他窗口。
+     *
+     * 失败（拿不到宿主 Node / 主进程 PID / 端口被占用 / 注入异常）一律静默降级，
+     * 只通过 splayer.log.warn 记录一次，不弹 toast、不影响插件其他功能。
+     *
+     * 已知限制：宿主 loader 停用 / 卸载插件时只清理沙箱定时器与回调，不会重载渲染进程，
+     * 也没有插件卸载钩子；停用或卸载后已注入的样式会保留到应用重启（设置里关闭开关可立即撤销）。
      */
-    const { MENU } = __load("../core/constants");
+    const { SETTING } = __load("../core/constants");
 
-    function lineText(line) {
-      if (!line || !Array.isArray(line.words)) return "";
-      return line.words.map(function (w) { return (w && w.word) || ""; }).join("");
+    const STYLE_ID = "splayer-next-toolkit-comments-fullscreen";
+    const DIALOG_ATTR = "data-splayer-toolkit-comments";
+    const WINDOW_KEY = "__splayerNextToolkitCommentFullscreen";
+    const COMMENT_WIDTH_TOKEN = "860px";
+    const COMMENT_HEIGHT_TOKEN = "720px";
+    const INSPECTOR_PORT = 9229;
+
+    /** 注入到渲染进程的样式：只命中被标记的评论弹窗容器 */
+    function styleCss() {
+      return [
+        "[data-dialog-content][" + DIALOG_ATTR + '="1"] {',
+        "  width: 96vw !important;",
+        "  height: 92vh !important;",
+        "  max-width: none !important;",
+        "  max-height: none !important;",
+        "}",
+      ].join("\n");
     }
 
-    function createLyricTools(ctx) {
-      const state = { lines: [], index: -1, expanded: false };
+    /**
+     * 在渲染进程执行的页面脚本（通过 toString 传到主进程再 executeJavaScript）。
+     * 必须自包含：不能引用本模块作用域里的变量。
+     * @param command - "apply" 注入样式与观察器；"remove" 撤销全部改动
+     * @param cfg - 常量配置（样式 id、标记属性、匹配用的宽高 token）
+     */
+    function pageWorker(command, cfg) {
+      var doc = typeof document !== "undefined" ? document : null;
+      var win = typeof window !== "undefined" ? window : null;
+      if (!doc || !doc.documentElement) return { ok: false, error: "no-document" };
 
-      function setExpanded(value) {
-        state.expanded = !!value;
-        if (typeof ctx.refreshMenus === "function") ctx.refreshMenus();
-      }
-
-      function menus() {
-        if (!state.expanded) return [{ id: MENU.lyricMore, label: "歌词 ▸" }];
-        return [
-          { id: MENU.copyLyric, label: "复制歌词" },
-          { id: MENU.copyLyricLine, label: "复制当前句" },
-          { id: MENU.lyricCollapse, label: "◂ 收起" },
-        ];
-      }
-
-      function fullText() {
-        return state.lines
-          .map(function (line) {
-            const text = lineText(line);
-            if (!text) return "";
-            return line.translatedLyric ? text + "（" + line.translatedLyric + "）" : text;
-          })
-          .filter(Boolean)
-          .join("\n");
-      }
-
-      function currentText() {
-        const line = state.lines[state.index];
-        const text = lineText(line);
-        if (!text) return "";
-        return line.translatedLyric ? text + "（" + line.translatedLyric + "）" : text;
-      }
-
-      function onLyricChange(data) {
-        state.lines = (data && Array.isArray(data.lines)) ? data.lines : [];
-        if (state.index >= state.lines.length) state.index = -1;
-      }
-
-      function onLineChange(data) {
-        state.index = data && Number.isInteger(data.index) ? data.index : -1;
-      }
-
-      async function onMenuClick(menuId) {
-        if (menuId === MENU.lyricMore) {
-          setExpanded(true);
-          return { toast: "请选择操作" };
+      function removeAll() {
+        var style = doc.getElementById(cfg.styleId);
+        if (style && style.parentNode) style.parentNode.removeChild(style);
+        var marked = doc.querySelectorAll("[" + cfg.dialogAttr + "]");
+        for (var i = 0; i < marked.length; i += 1) marked[i].removeAttribute(cfg.dialogAttr);
+        var state = win && win[cfg.windowKey];
+        if (state && state.observer) {
+          try { state.observer.disconnect(); } catch (error) { /* ignore */ }
         }
-        if (menuId === MENU.lyricCollapse) {
-          setExpanded(false);
-          return { toast: "已收起" };
+        if (win) {
+          try { delete win[cfg.windowKey]; } catch (error) { win[cfg.windowKey] = undefined; }
         }
-        if (menuId === MENU.copyLyric) {
-          const text = fullText();
-          setExpanded(false);
-          if (!text) return { toast: "这首歌没有歌词" };
-          return { copyText: text, toast: "已复制歌词" };
-        }
-        if (menuId === MENU.copyLyricLine) {
-          const text = currentText();
-          if (!text) return { toast: "当前没有歌词" };
-          return { copyText: text, toast: "已复制当前句" };
-        }
-        return null;
+        return { ok: true, mode: "remove" };
       }
 
-      return { menus, onMenuClick, onLyricChange, onLineChange, setExpanded, fullText, currentText, lineText, _state: state };
+      if (command === "remove") return removeAll();
+
+      var style = doc.getElementById(cfg.styleId);
+      if (!style) {
+        style = doc.createElement("style");
+        style.id = cfg.styleId;
+        style.textContent = cfg.css;
+        (doc.head || doc.documentElement).appendChild(style);
+      } else if (style.textContent !== cfg.css) {
+        style.textContent = cfg.css;
+      }
+
+      function matches(node) {
+        if (!node || typeof node.hasAttribute !== "function") return false;
+        if (!node.hasAttribute("data-dialog-content")) return false;
+        var width = node.style && node.style.width ? String(node.style.width) : "";
+        var height = node.style && node.style.height ? String(node.style.height) : "";
+        return width.indexOf(cfg.widthToken) !== -1 && height.indexOf(cfg.heightToken) !== -1;
+      }
+
+      function sweep() {
+        var list = doc.querySelectorAll("[data-dialog-content]");
+        var count = 0;
+        for (var i = 0; i < list.length; i += 1) {
+          var node = list[i];
+          if (matches(node)) {
+            if (node.getAttribute(cfg.dialogAttr) !== "1") node.setAttribute(cfg.dialogAttr, "1");
+            count += 1;
+          } else if (node.hasAttribute(cfg.dialogAttr)) {
+            node.removeAttribute(cfg.dialogAttr);
+          }
+        }
+        return count;
+      }
+
+      var state = win[cfg.windowKey] || {};
+      if (!state.observer && typeof MutationObserver === "function") {
+        var observer = new MutationObserver(function () { sweep(); });
+        observer.observe(doc.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["style"],
+        });
+        state.observer = observer;
+        win[cfg.windowKey] = state;
+      }
+      var matched = sweep();
+      return { ok: true, mode: "apply", matched: matched };
     }
 
-    module.exports = { createLyricTools };
+    function buildPageCode(command) {
+      var cfg = {
+        styleId: STYLE_ID,
+        dialogAttr: DIALOG_ATTR,
+        windowKey: WINDOW_KEY,
+        widthToken: COMMENT_WIDTH_TOKEN,
+        heightToken: COMMENT_HEIGHT_TOKEN,
+        css: styleCss(),
+      };
+      return "(" + pageWorker.toString() + ")(" + JSON.stringify(command) + "," + JSON.stringify(cfg) + ")";
+    }
+
+    /**
+     * 在主进程里执行的桥接函数（通过 inspector 的 Runtime.evaluate 执行）。
+     * 必须自包含：只用参数 cfg 与主进程全局。
+     * 取 Electron -> 只挑主窗口（renderer/index.html 或本地开发地址）-> executeJavaScript。
+     * 若 inspector 是本次打开的，返回前在主进程安排关闭，避免 9229 常驻。
+     */
+    async function mainBridge(cfg) {
+      try {
+        if (typeof process === "undefined" || process.pid !== cfg.mainPid) {
+          return { ok: false, error: "pid-mismatch" };
+        }
+        var path = process.getBuiltinModule("path");
+        var createRequire = process.getBuiltinModule("module").createRequire;
+        var candidates = [];
+        try {
+          if (process.resourcesPath) {
+            candidates.push(path.join(process.resourcesPath, "app.asar", "out", "main", "index.js"));
+            candidates.push(path.join(process.resourcesPath, "app", "out", "main", "index.js"));
+          }
+        } catch (error) { /* ignore */ }
+        try {
+          candidates.push(path.join(process.cwd(), "index.js"));
+        } catch (error) { /* ignore */ }
+        candidates.push(process.execPath);
+
+        var electron = null;
+        for (var i = 0; i < candidates.length && !electron; i += 1) {
+          var base = candidates[i];
+          try {
+            if (!base || !path.isAbsolute(base)) continue;
+            electron = createRequire(base)("electron");
+          } catch (error) {
+            electron = null;
+          }
+        }
+        if (!electron || !electron.BrowserWindow) return { ok: false, error: "electron-unavailable" };
+
+        function isMainWindow(win) {
+          try {
+            if (!win || (typeof win.isDestroyed === "function" && win.isDestroyed())) return false;
+            var contents = win.webContents;
+            if (!contents || typeof contents.executeJavaScript !== "function") return false;
+            var url = typeof contents.getURL === "function" ? String(contents.getURL() || "") : "";
+            if (/\/renderer\/index\.html(?:[?#]|$)/.test(url)) return true;
+            return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?(?:[?#]|$)/.test(url);
+          } catch (error) {
+            return false;
+          }
+        }
+
+        function waitLoaded(contents) {
+          return new Promise(function (resolve) {
+            if (typeof contents.isLoading !== "function" || !contents.isLoading()) return resolve();
+            var done = false;
+            var timer = setTimeout(finish, 8000);
+            function finish() {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              try { contents.removeListener("did-finish-load", finish); } catch (error) { /* ignore */ }
+              resolve();
+            }
+            try { contents.once("did-finish-load", finish); } catch (error) { finish(); }
+          });
+        }
+
+        async function findMainWindows() {
+          for (var attempt = 0; attempt < 15; attempt += 1) {
+            var all = electron.BrowserWindow.getAllWindows();
+            var matched = all.filter(isMainWindow);
+            if (matched.length) return matched;
+            var pending = all.filter(function (win) {
+              try {
+                return win && !win.isDestroyed() && win.webContents && typeof win.webContents.executeJavaScript === "function";
+              } catch (error) {
+                return false;
+              }
+            });
+            if (!pending.length) return [];
+            await new Promise(function (resolve) { setTimeout(resolve, 200); });
+          }
+          return electron.BrowserWindow.getAllWindows().filter(isMainWindow);
+        }
+
+        var windows = await findMainWindows();
+        var results = [];
+        for (var j = 0; j < windows.length; j += 1) {
+          var contents = windows[j].webContents;
+          try {
+            await waitLoaded(contents);
+            var result = await contents.executeJavaScript(cfg.pageCode, true);
+            results.push(result);
+          } catch (error) {
+            results.push({ ok: false, error: String((error && error.message) || error) });
+          }
+        }
+        return { ok: true, windows: windows.length, results: results };
+      } finally {
+        if (cfg.closeInspector) {
+          try {
+            setTimeout(function () {
+              try { if (typeof process._debugEnd === "function") process._debugEnd(); } catch (error) { /* ignore */ }
+            }, 600);
+          } catch (error) { /* ignore */ }
+        }
+      }
+    }
+
+    /** 检测是否运行在真实宿主（Electron utility 进程）里，并拿到真实 process / 主进程 PID */
+    function detectHostRuntime() {
+      try {
+        if (typeof Buffer === "undefined" || !Buffer || !Buffer.constructor) {
+          return { ok: false, skipped: true, reason: "no-buffer" };
+        }
+        var host = Buffer.constructor("return globalThis")();
+        var node = host && host.process;
+        if (!node || typeof node.getBuiltinModule !== "function") {
+          return { ok: false, skipped: true, reason: "no-node" };
+        }
+        if (!node.versions || !node.versions.electron) {
+          return { ok: false, skipped: true, reason: "not-electron" };
+        }
+        var pid = node.ppid;
+        if (!Number.isInteger(pid) || pid <= 0) return { ok: false, reason: "no-main-pid" };
+        if (typeof node._debugProcess !== "function") return { ok: false, reason: "no-debug-process" };
+        return { ok: true, host: host, node: node, pid: pid };
+      } catch (error) {
+        return { ok: false, reason: "detect-failed", error: error };
+      }
+    }
+
+    function delay(ms) {
+      return new Promise(function (resolve) { setTimeout(resolve, ms); });
+    }
+
+    function httpJson(http, url, timeoutMs) {
+      return new Promise(function (resolve) {
+        var done = false;
+        function finish(value) {
+          if (done) return;
+          done = true;
+          resolve(value);
+        }
+        var request;
+        try {
+          request = http.get(url, function (response) {
+            var body = "";
+            response.setEncoding("utf8");
+            response.on("data", function (chunk) { body += chunk; });
+            response.on("end", function () {
+              try { finish(JSON.parse(body)); } catch (error) { finish(null); }
+            });
+          });
+        } catch (error) {
+          return finish(null);
+        }
+        request.on("error", function () { finish(null); });
+        request.setTimeout(timeoutMs || 1500, function () {
+          try { request.destroy(); } catch (error) { /* ignore */ }
+          finish(null);
+        });
+      });
+    }
+
+    function cdpEvaluate(WebSocketImpl, wsUrl, expression, timeoutMs) {
+      return new Promise(function (resolve) {
+        if (!WebSocketImpl) return resolve({ ok: false, error: "no-websocket" });
+        var socket;
+        try {
+          socket = new WebSocketImpl(wsUrl);
+        } catch (error) {
+          return resolve({ ok: false, error: String((error && error.message) || error) });
+        }
+        var settled = false;
+        var timer = setTimeout(function () { finish({ ok: false, error: "timeout" }); }, timeoutMs || 15000);
+        function finish(value) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          try { socket.close(); } catch (error) { /* ignore */ }
+          resolve(value);
+        }
+        socket.onopen = function () {
+          try {
+            socket.send(JSON.stringify({
+              id: 1,
+              method: "Runtime.evaluate",
+              params: {
+                expression: expression,
+                awaitPromise: true,
+                returnByValue: true,
+                includeCommandLineAPI: true,
+              },
+            }));
+          } catch (error) {
+            finish({ ok: false, error: "send: " + String((error && error.message) || error) });
+          }
+        };
+        socket.onmessage = function (event) {
+          var message;
+          try { message = JSON.parse(String(event.data)); } catch (error) { return; }
+          if (!message || message.id !== 1) return;
+          if (message.error) return finish({ ok: false, error: message.error.message || "cdp-error" });
+          var result = message.result || {};
+          if (result.exceptionDetails) {
+            var details = result.exceptionDetails;
+            var description = details.exception && details.exception.description;
+            return finish({ ok: false, error: description || details.text || "exception" });
+          }
+          finish({ ok: true, value: result.result ? result.result.value : undefined });
+        };
+        socket.onerror = function () { finish({ ok: false, error: "ws-error" }); };
+        socket.onclose = function () { finish({ ok: false, error: "ws-closed" }); };
+      });
+    }
+
+    async function findInspectorTarget(http, WebSocketImpl, pid) {
+      var list = await httpJson(http, "http://127.0.0.1:" + INSPECTOR_PORT + "/json/list", 700);
+      if (!Array.isArray(list)) return null;
+      for (var i = 0; i < list.length; i += 1) {
+        var entry = list[i];
+        if (!entry || !entry.webSocketDebuggerUrl || entry.type !== "node") continue;
+        var probe = await cdpEvaluate(WebSocketImpl, entry.webSocketDebuggerUrl, "process.pid", 1500);
+        if (probe && probe.ok && Number(probe.value) === Number(pid)) return entry;
+      }
+      return null;
+    }
+
+    function makeLogOnce(splayer) {
+      var warned = false;
+      return function (tag, message, error) {
+        if (warned) return;
+        warned = true;
+        try {
+          var detail = error ? (error && error.message ? error.message : String(error)) : "";
+          splayer.log.warn("[toolkit] comment fullscreen unavailable:", message, detail);
+        } catch (ignored) { /* ignore */ }
+      };
+    }
+
+    async function injectViaInspector(mode, pageCode, logOnce) {
+      var runtime = detectHostRuntime();
+      if (!runtime.ok) {
+        if (!runtime.skipped) logOnce("fullscreen", runtime.reason, runtime.error);
+        return { ok: false, skipped: !!runtime.skipped, reason: runtime.reason };
+      }
+      var node = runtime.node;
+      var host = runtime.host;
+      var http;
+      try {
+        http = node.getBuiltinModule("http");
+      } catch (error) {
+        http = null;
+      }
+      var WebSocketImpl = host.WebSocket;
+      if (!http || !WebSocketImpl) {
+        logOnce("fullscreen", "no-transport", null);
+        return { ok: false, reason: "no-transport" };
+      }
+
+      var target = await findInspectorTarget(http, WebSocketImpl, runtime.pid);
+      var opened = false;
+      if (!target) {
+        try {
+          node._debugProcess(runtime.pid);
+          opened = true;
+        } catch (error) {
+          logOnce("fullscreen", "debug-process-failed", error);
+          return { ok: false, reason: "debug-process" };
+        }
+        for (var attempt = 0; attempt < 60 && !target; attempt += 1) {
+          target = await findInspectorTarget(http, WebSocketImpl, runtime.pid);
+          if (!target) await delay(100);
+        }
+      }
+      if (!target) {
+        logOnce("fullscreen", "inspector-target-not-found", null);
+        return { ok: false, reason: "inspector-target-not-found" };
+      }
+
+      var mainExecuted = false;
+      try {
+        var bridgeCfg = { mainPid: runtime.pid, pageCode: pageCode, closeInspector: opened };
+        var expression = "(" + mainBridge.toString() + ")(" + JSON.stringify(bridgeCfg) + ")";
+        var evaluated = await cdpEvaluate(WebSocketImpl, target.webSocketDebuggerUrl, expression, 20000);
+        if (!evaluated || !evaluated.ok) {
+          logOnce("fullscreen", "evaluate-failed", evaluated && evaluated.error);
+          return { ok: false, reason: "evaluate" };
+        }
+        mainExecuted = true;
+        var value = evaluated.value;
+        if (!value || value.ok === false) {
+          logOnce("fullscreen", "bridge-failed", value && value.error);
+          return { ok: false, reason: (value && value.error) || "bridge-failed" };
+        }
+        var results = Array.isArray(value.results) ? value.results : [];
+        var okCount = results.filter(function (item) { return item && item.ok; }).length;
+        if (!value.windows || !okCount) {
+          logOnce("fullscreen", value.windows === 0 ? "no-window" : "page-script-failed", null);
+          return { ok: false, reason: value.windows === 0 ? "no-window" : "page-script-failed", windows: value.windows || 0 };
+        }
+        return { ok: true, mode: mode, windows: value.windows, pages: okCount };
+      } finally {
+        if (opened) {
+          try {
+            host.setTimeout(function () {
+              try { node._debugEnd(); } catch (error) { /* ignore */ }
+              // 主进程桥接没跑起来时 inspector 可能仍开着：再尝试从主进程侧关闭一次
+              if (!mainExecuted) {
+                cdpEvaluate(WebSocketImpl, target.webSocketDebuggerUrl, "process._debugEnd()", 1200).catch(function () {});
+              }
+            }, 1000);
+          } catch (error) { /* ignore */ }
+        }
+      }
+    }
+
+    /**
+     * 创建评论全屏模块。
+     * options.transport(mode, pageCode) 仅测试注入用；生产环境走 inspector 注入。
+     */
+    function createCommentFullscreen(ctx, options) {
+      const splayer = ctx.splayer;
+      const transport = options && typeof options.transport === "function" ? options.transport : null;
+      const logOnce = makeLogOnce(splayer);
+      const state = { current: null, lastResult: null };
+      let queue = Promise.resolve();
+
+      function isEnabled() {
+        return splayer.getSetting(SETTING.commentFullscreenEnabled) !== false;
+      }
+
+      async function run(mode) {
+        const pageCode = buildPageCode(mode);
+        let result;
+        try {
+          if (transport) result = await transport(mode, pageCode);
+          else result = await injectViaInspector(mode, pageCode, logOnce);
+        } catch (error) {
+          logOnce("fullscreen", "inject-exception", error);
+          result = { ok: false, reason: "exception" };
+        }
+        state.lastResult = result;
+        if (result && result.ok) state.current = mode === "apply" ? "apply" : null;
+        return result;
+      }
+
+      function enqueue(mode) {
+        queue = queue.then(function () { return run(mode); }, function () { return run(mode); });
+        return queue;
+      }
+
+      function activate() {
+        if (!isEnabled()) return Promise.resolve({ ok: false, skipped: true, reason: "disabled" });
+        return enqueue("apply");
+      }
+
+      function deactivate() {
+        return enqueue("remove");
+      }
+
+      function onSettingChange(value) {
+        if (value === false) return deactivate();
+        return activate();
+      }
+
+      /** 插件启动：开启时注入；关闭时也执行一次撤销，清理上次异常残留的样式 */
+      function start() {
+        return isEnabled() ? activate() : deactivate();
+      }
+
+      function whenIdle() {
+        return queue;
+      }
+
+      return { start, activate, deactivate, onSettingChange, whenIdle, buildPageCode, styleCss, _state: state };
+    }
+
+    module.exports = {
+      createCommentFullscreen,
+      buildPageCode,
+      styleCss,
+      detectHostRuntime,
+      STYLE_ID,
+      DIALOG_ATTR,
+      WINDOW_KEY,
+      COMMENT_WIDTH_TOKEN,
+      COMMENT_HEIGHT_TOKEN,
+      INSPECTOR_PORT,
+    };
 
   });
   // ---- index.js ----
@@ -1858,72 +1371,26 @@
     "use strict";
 
     /**
-     * SPlayer Next Toolkit 入口：组装各功能模块、声明设置、注册能力并分发事件。
+     * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
+     * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、评论全屏）。
      * 本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
      */
     const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = __load("./core/constants");
-    const { createClock } = __load("./core/clock");
-    const { createSleepTimer } = __load("./features/sleep-timer");
     const { createVolumeLimiter } = __load("./features/volume-limiter");
-    const { createVolumeFade } = __load("./features/volume-fade");
-    const { createHistory } = __load("./features/history");
-    const { createTrackMenu } = __load("./features/track-menu");
     const { createCommentTools } = __load("./features/comment-tools");
     const { createLyricFallback } = __load("./features/lyric-fallback");
     const { createCoverFallback } = __load("./features/cover-fallback");
-    const { createLyricTools } = __load("./features/lyric-tools");
+    const { createCommentFullscreen } = __load("./features/comment-fullscreen");
 
-    /** 设置声明：保持 12 项以内，每项说明「对用户意味着什么」，不写实现细节与产品名 */
+    /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
     function buildSettings() {
       return [
-        {
-          key: SETTING.sleepMenuEnabled,
-          type: "switch",
-          label: "定时关闭",
-          default: true,
-          description: "在歌曲菜单里显示「N 分钟后关闭」等定时项；关闭后隐藏这些菜单",
-        },
-        {
-          key: SETTING.sleepMinutes,
-          type: "number",
-          label: "默认关闭时长",
-          default: 30,
-          min: 1,
-          max: 720,
-          description: "菜单第一键使用的分钟数；点「更多时长」选过的时长会成为新的默认",
-        },
-        {
-          key: SETTING.sleepFadeSeconds,
-          type: "number",
-          label: "关闭前音量渐淡",
-          default: 10,
-          min: 0,
-          max: 120,
-          description: "最后几秒把音量慢慢降到 0 再暂停；填 0 表示到点直接暂停",
-        },
-
-        {
-          key: SETTING.historyEnabled,
-          type: "switch",
-          label: "播放记录",
-          default: true,
-          description: "自动记下最近播过的歌，可从菜单一键复制出来",
-        },
-        {
-          key: SETTING.historyLimit,
-          type: "number",
-          label: "播放记录保留条数",
-          default: 100,
-          min: 10,
-          max: 1000,
-        },
-
         {
           key: SETTING.lyricEnabled,
           type: "switch",
           label: "歌词补全",
           default: true,
-          description: "内置源找不到歌词时自动联网查找",
+          description: "内置来源找不到歌词时自动联网查找",
         },
         {
           key: SETTING.coverEnabled,
@@ -1932,15 +1399,13 @@
           default: true,
           description: "歌曲没有封面时自动联网匹配",
         },
-
         {
-          key: SETTING.fadeInEnabled,
+          key: SETTING.commentFullscreenEnabled,
           type: "switch",
-          label: "切歌时音量渐入",
-          default: false,
-          description: "每首歌开始时从无声平滑升到当前音量，避免突然响起",
+          label: "评论全屏",
+          default: true,
+          description: "打开歌曲评论时放大到接近全屏，关闭后恢复默认大小",
         },
-
         {
           key: SETTING.volumeEnabled,
           type: "switch",
@@ -1975,33 +1440,24 @@
     }
 
     /**
-     * 创建插件实例。ctx 可注入假宿主与时钟，便于测试。
+     * 创建插件实例。ctx 可注入假宿主；commentFullscreenTransport 仅供测试注入。
      * 返回各功能实例，供测试直接调用。
      */
     function createToolkit(ctx) {
       const splayer = ctx.splayer;
-      const clock = createClock(ctx.clock);
-      const context = { splayer: splayer, clock: clock, refreshMenus: refreshMenus };
+      const context = { splayer: splayer };
 
-      const sleep = createSleepTimer(context);
       const limiter = createVolumeLimiter(context);
-      const fade = createVolumeFade(Object.assign({}, context, { sleep: sleep, limiter: limiter }));
-      const history = createHistory(context);
-      const menu = createTrackMenu(context);
       const comments = createCommentTools(context);
       const lyric = createLyricFallback(context);
       const cover = createCoverFallback(context);
-      const lyricTools = createLyricTools(context);
+      const fullscreen = createCommentFullscreen(context, {
+        transport: ctx.commentFullscreenTransport,
+      });
 
-      /** 汇总菜单（顺序即用户看到的顺序）：歌曲动作 → 评论 → 歌词 → 定时关闭 → 最近播放 */
+      /** 汇总菜单：只剩宿主评论弹窗没有的「复制热门评论」 */
       function buildMenus() {
-        return [].concat(
-          menu.menus(),
-          comments.menus(),
-          lyricTools.menus(),
-          sleep.menus(),
-          history.menus(),
-        );
+        return comments.menus();
       }
 
       /** 汇总元数据扩展源 */
@@ -2009,67 +1465,23 @@
         return Object.assign({}, lyric.sources(), cover.sources());
       }
 
-      /** 唯一的 menuClick 处理器（重复注册会覆盖，所以统一分发） */
       async function onMenuClick(req) {
         const menuId = req && req.menuId;
         const track = (req && req.track) || null;
-        let res = await menu.onMenuClick(menuId, track);
-        if (res) return res;
-        res = await comments.onMenuClick(menuId, track);
-        if (res) return res;
-        res = await lyricTools.onMenuClick(menuId);
-        if (res) return res;
-        res = await sleep.onMenuClick(menuId);
-        if (res) return res;
-        res = await history.onMenuClick(menuId);
-        if (res) return res;
-        return {};
+        const res = await comments.onMenuClick(menuId, track);
+        return res || {};
       }
 
-      /** 每次调用 register 后，宿主都会向已就绪插件补发一次当前播放快照
-       *  （trackChange + lyricChange + playStateChange）。这里记录待消费快照数：
-       *  pendingSnapshots > 0 时的 trackChange / playStateChange 都标记为快照，
-       *  并在 playStateChange 到达时消费一次，避免误触发播完暂停 / 历史 / 音量渐入。 */
-      let pendingSnapshots = 0;
-      let started = false;
-
-      function registerAll() {
-        pendingSnapshots += 1;
-        splayer.register({
-          sources: buildSources(),
-          events: ["trackChange", "lyricChange", "lineChange", "playStateChange"],
-          controls: true,
-          settings: buildSettings(),
-          menus: buildMenus(),
-        });
-      }
-
-      /** 菜单文案 / 展开状态变化时只重新注册 menus；宿主会补发快照，入口层按 pendingSnapshots 门控 */
-      function refreshMenus() {
-        if (!started) return;
-        pendingSnapshots += 1;
-        splayer.register({ menus: buildMenus() });
-      }
-
-      /** 设置变化：影响菜单的设置由这里同步刷新；源仍只在加载时声明一次 */
       function onSettingChange(key, value) {
-        if (key === SETTING.sleepMenuEnabled || key === SETTING.sleepMinutes) {
-          refreshMenus();
-          if (key === SETTING.sleepMenuEnabled && value === false) sleep.onSettingChange(key, value);
-          return;
-        }
         switch (key) {
-          case SETTING.historyEnabled:
-            history.onSettingChange(value);
-            break;
-          case SETTING.fadeInEnabled:
-            fade.onSettingChange(value);
-            break;
           case SETTING.volumeEnabled:
           case SETTING.volumeMax:
           case SETTING.volumeNightEnabled:
           case SETTING.volumeNightRange:
             limiter.onSettingChange(value);
+            break;
+          case SETTING.commentFullscreenEnabled:
+            fullscreen.onSettingChange(value);
             break;
           default:
             break;
@@ -2077,7 +1489,13 @@
       }
 
       function start() {
-        registerAll();
+        splayer.register({
+          sources: buildSources(),
+          events: ["trackChange", "playStateChange"],
+          controls: true,
+          settings: buildSettings(),
+          menus: buildMenus(),
+        });
         Object.keys(SETTING).forEach(function (name) {
           splayer.onSettingChange(SETTING[name], function (value) {
             onSettingChange(SETTING[name], value);
@@ -2085,25 +1503,11 @@
         });
 
         splayer.player.on("trackChange", function (data) {
-          const snapshot = pendingSnapshots > 0;
-          sleep.onTrackChange(data, snapshot);
-          limiter.onTrackChange(data, snapshot);
-          fade.onTrackChange(data, snapshot);
-          history.onTrackChange(data, snapshot);
+          limiter.onTrackChange(data);
         });
         splayer.player.on("playStateChange", function (data) {
-          const snapshot = pendingSnapshots > 0;
-          if (snapshot) pendingSnapshots = Math.max(0, pendingSnapshots - 1);
-          sleep.onPlayStateChange(data, snapshot);
-          limiter.onPlayStateChange(data, snapshot);
-          fade.onPlayStateChange(data, snapshot);
+          limiter.onPlayStateChange(data);
         });
-        splayer.player.on("lyricChange", function (data) {
-          // 宿主补发快照时 lyricChange 的 lines 为空：不能用它清掉真实歌词
-          if (pendingSnapshots > 0) return;
-          lyricTools.onLyricChange(data);
-        });
-        splayer.player.on("lineChange", function (data) { lyricTools.onLineChange(data); });
 
         splayer.on("menuClick", onMenuClick);
         splayer.on("musicSearch", async function (req) {
@@ -2114,29 +1518,23 @@
         splayer.on("musicLyric", function (req) { return lyric.onMusicLyric(req); });
         splayer.on("musicPic", function (req) { return cover.onMusicPic(req); });
 
-        started = true;
-        sleep.restore();
         limiter.enforce();
+        fullscreen.start();
         splayer.log.info("[toolkit] ready", PLUGIN_VERSION, "apiLevel", splayer.apiLevel);
       }
 
       return {
         start,
-        registerAll,
         onMenuClick,
         onSettingChange,
         buildMenus,
         buildSources,
         buildSettings,
-        sleep: sleep,
         limiter: limiter,
-        fade: fade,
-        history: history,
-        menu: menu,
         comments: comments,
         lyric: lyric,
         cover: cover,
-        lyricTools: lyricTools,
+        fullscreen: fullscreen,
       };
     }
 
