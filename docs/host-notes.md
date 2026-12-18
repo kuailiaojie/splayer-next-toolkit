@@ -1,11 +1,11 @@
-# SPlayer Next 宿主能力与插件注入路径笔记（v1.2.0）
+# SPlayer Next 宿主能力与插件注入路径笔记（v1.2.1）
 
-本文记录 v1.2.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果和后续维护检查点，避免以后重复踩坑或误判。
+本文记录 v1.2.1 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果和后续维护检查点，避免以后重复踩坑或误判。
 
 ## 1. 分析基线
 
 - 宿主仓库：`SPlayer-Dev/SPlayer-Next`，tag `v1.2.1`（commit `3983c94`，`package.json` 版本 `1.2.1`）。
-- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v1.2.0。
+- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v1.2.1。
 - 宿主插件文档（仓库内）：`docs/plugins/api.md`、`docs/plugins/source.md`、`docs/plugins/control.md`、`docs/plugins/development.md`、`docs/plugins-usage.md`。
 
 ## 2. 插件运行环境
@@ -27,7 +27,7 @@
 
 - 权限清单：`shared/types/plugin.ts:37`：`PLUGIN_GRANTS = ["network", "control", "ui", "library", "api"]`。
 - 宿主解析脚本头部 `@grant` 时**总是先加入 `network`**（`electron/main/plugins/loader.ts:159-166` 的 `deriveGrants`），再去重合并声明的权限。也就是说即使不写 `@grant network`，插件也默认有联网权限。
-- 插件 v1.2.0 头部声明：`@grant network control ui api`，对应实际公开 API 调用：
+- 插件 v1.2.1 头部声明：`@grant network control ui api`，对应实际公开 API 调用：
   - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；也是宿主默认授予项。
   - `api`：`splayer.api.call(...)` 读取评论。
   - `ui`：歌曲菜单 `menus` 与菜单返回 `toast`。
@@ -58,6 +58,8 @@
   - 因此评论弹窗的 DOM 特征是：`data-dialog-content` 属性 + 内联 `style.width` 包含 `860px` + 内联 `style.height` 包含 `720px`。其他 SDialog 使用默认 `460px`/`auto`，不会被命中。
 - `src/layouts/MainLayout.vue:229` 挂载 `<MusicCommentsDialog />`；打开逻辑在 `src/stores/status.ts:139-143`（`showComments(track)` 设置 `commentsTrack` 并 `commentsOpen = true`）和 `src/composables/useTrackMenu.ts:172-175,307-308`。
 - 重新打开：`destroy-on-close` 会销毁旧 DOM；重新打开时创建新节点，所以页面脚本不能只做一次性 `querySelectorAll` 标记，必须用 `MutationObserver` 持续监听 `documentElement`（`childList: true, subtree: true, attributes: true, attributeFilter: ["style"]`）并 sweep。元素自身的 `data-splayer-toolkit-comments` 属性变化不在 `attributeFilter` 内，不会自触发循环。
+- 内部结构与视觉标记（v1.2.1）：`MusicCommentsDialog.vue` 的 DOM 顺序在 `SDialog` 的标题 div（含 `h2`）之后是唯一的内容 wrapper，再里面是根节点 `div.flex.h-full...`：第 1 个子节点是工具栏（含 `role="tablist"`），第 2 个是状态区或滚动列表（`overflow-y: auto`，内部 `div.space-y-1.5` 直接包 `SCard`），有来源时第 3 个是底栏；关闭按钮是弹窗直接子节点里的 `button`。页面脚本据此打 `stk-comments-content/title/close/root/toolbar/scroll/list/card/footer`，不依赖 Tailwind 类名（`overflow-y` 识别优先用 `getComputedStyle`，无则回退类名）。
+- 遮罩：`SDialog.vue` 模板里 `DialogOverlay`（`data-dialog-overlay`）与 `DialogContent`（`data-dialog-content`）在同一个 `DialogPortal` 下相邻渲染；页面脚本只给紧邻被标记弹窗之前的那个 `[data-dialog-overlay]` 打 `data-splayer-toolkit-comments-overlay="1"`，找不到就跳过，避免影响其他弹窗遮罩。
 - CSP：Next `index.html` 没有 CSP `<meta>`，`electron/main` 中也没有为窗口设置 `Content-Security-Policy` 响应头（grep 无 `Content-Security-Policy`/`style-src` 命中）；`<style>` 标签可正常生效。若未来宿主增加 CSP，需要在页面脚本里改用 `element.style.setProperty(..., "important")` 或申请宿主官方能力。
 
 ### 2.5 主窗口识别与其他窗口
@@ -117,7 +119,7 @@
            600ms 后 process._debugEnd() 关闭本次打开的 inspector
     -> 页面脚本：
          <style id=splayer-next-toolkit-comments-fullscreen>
-         MutationObserver 标记评论弹窗并清理误标记
+         MutationObserver 标记评论弹窗、给内部节点打 stk-comments-* class、标记紧邻遮罩
 ```
 
 ### 3.2 实现要点
@@ -142,13 +144,14 @@
   - 子进程调用 `_debugEnd()` 后父进程 9229 仍在线；父进程调用 `_debugEnd()` 后 9229 关闭。
   - 用临时假 `electron` 模块（`BrowserWindow.getAllWindows` 返回假主窗口）跑完整 injection 链路：`apply`/`remove` 均返回 `{ ok: true, windows: 1, pages: 1 }`，主进程 `_debugEnd` 后端口拒绝连接（ECONNREFUSED）。
 - 自动化测试（不联网、不启动 Electron）：
-  - `test/comment-fullscreen.test.js` 覆盖：样式内容、页面脚本幂等注入/仅标记 860×720 弹窗/observer 补标记/移除、非 Electron 跳过、默认开启/关闭撤销/重新开启、启动即关闭时清理残留、失败只告警一次、transport 返回失败不抛错。
+  - `test/comment-fullscreen.test.js` 覆盖：样式关键规则（`96vw × 92vh`、`1120px` 限宽、`≥1280px` 两列、卡片/滚动条/底栏、宿主 CSS 变量、仅标记遮罩）、模拟 DOM 下内部 class 标记与相邻遮罩标记/回退/幂等、observer 补标记新卡片与重开、尺寸变化取消标记、remove 清理样式/属性/class/observer/window 状态、非 Electron 跳过、默认开启/关闭撤销/重新开启、启动即关闭时清理残留、失败只告警一次、transport 返回失败不抛错。
   - 这些测试不覆盖真实 Electron 主进程/CDP（见上面的本地手工模拟验证与发布前真机验证建议）。
 
 ## 4. 维护检查点（Next 升级时逐项检查）
 
 1. `MusicCommentsDialog.vue` 是否仍用 `SDialog`，`width="min(860px, 92vw)"`、`height="min(720px, 84vh)"` 是否变化；若变化，同步 `COMMENT_WIDTH_TOKEN` / `COMMENT_HEIGHT_TOKEN`。
-2. `SDialog.vue` 是否仍把内联 `width/height` 放在 `[data-dialog-content]` 元素上；是否新增 shadow DOM/portal 或修改尺寸实现。
+2. `SDialog.vue` 是否仍把内联 `width/height` 放在 `[data-dialog-content]` 元素上；遮罩 `[data-dialog-overlay]` 与内容是否仍为 `DialogPortal` 内相邻兄弟节点；是否新增 shadow DOM/portal 或修改尺寸实现。
+2.1 `MusicCommentsDialog.vue` 内部结构是否仍是「标题 + 内容 wrapper（工具栏含 `role=tablist`、滚动列表、底栏、关闭按钮直接子节点）」，若变动需同步 `tagDialog` 的结构识别与 `CLASS_NAMES` 对应的 CSS。
 3. 主窗口加载 URL 规则（`main.ts`）与打包入口路径（`package.json main` / `resourcesPath`）是否变化；同步 `isMainWindow` 与 `mainBridge` 候选路径。
 4. Electron / Node 版本升级后验证 `process._debugProcess`、`_debugEnd`、`getBuiltinModule("module").createRequire`、全局 `WebSocket` 是否仍可用。
 5. 检查是否新增 CSP 或禁用 `executeJavaScript`。

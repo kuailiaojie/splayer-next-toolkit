@@ -42,7 +42,7 @@ test("dist：清单字段完整且 @apiLevel/@grant 与所用方法一致", () =
   }
   // 用到 API 5 的 cover 候选字段与 total / hasMore；更高的能力未使用
   assert.match(header, /@apiLevel 5/);
-  assert.match(header, /@version 1\.2\.0/);
+  assert.match(header, /@version 1\.2\.1/);
   const grant = /@grant (.*)/.exec(header)[1].trim().split(/\s+/).sort();
   assert.deepEqual(grant, ["api", "control", "network", "ui"], "只申请实际用到的权限");
   assert.doesNotMatch(header, /library\b/);

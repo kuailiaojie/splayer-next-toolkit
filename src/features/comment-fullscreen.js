@@ -24,19 +24,150 @@ const { SETTING } = require("../core/constants");
 
 const STYLE_ID = "splayer-next-toolkit-comments-fullscreen";
 const DIALOG_ATTR = "data-splayer-toolkit-comments";
+const OVERLAY_ATTR = "data-splayer-toolkit-comments-overlay";
 const WINDOW_KEY = "__splayerNextToolkitCommentFullscreen";
 const COMMENT_WIDTH_TOKEN = "860px";
 const COMMENT_HEIGHT_TOKEN = "720px";
 const INSPECTOR_PORT = 9229;
 
-/** 注入到渲染进程的样式：只命中被标记的评论弹窗容器 */
+/** 标记在评论弹窗内部结构上的自定义 class（CSS 只依赖这些 class，不依赖宿主 Tailwind 工具类） */
+const CLASS_NAMES = Object.freeze({
+  content: "stk-comments-content",
+  title: "stk-comments-title",
+  close: "stk-comments-close",
+  root: "stk-comments-root",
+  toolbar: "stk-comments-toolbar",
+  scroll: "stk-comments-scroll",
+  list: "stk-comments-list",
+  card: "stk-comments-card",
+  footer: "stk-comments-footer",
+});
+
+/** 注入到渲染进程的样式：只命中被标记的评论弹窗及其相邻遮罩 */
 function styleCss() {
+  var dialog = '[data-dialog-content][' + DIALOG_ATTR + '="1"]';
+  var overlay = '[data-dialog-overlay][' + OVERLAY_ATTR + '="1"]';
+  var content = dialog + " ." + CLASS_NAMES.content;
+  var title = dialog + " ." + CLASS_NAMES.title;
+  var close = dialog + " ." + CLASS_NAMES.close;
+  var root = dialog + " ." + CLASS_NAMES.root;
+  var toolbar = dialog + " ." + CLASS_NAMES.toolbar;
+  var scroll = dialog + " ." + CLASS_NAMES.scroll;
+  var list = dialog + " ." + CLASS_NAMES.list;
+  var card = dialog + " ." + CLASS_NAMES.card;
+  var footer = dialog + " ." + CLASS_NAMES.footer;
   return [
-    "[data-dialog-content][" + DIALOG_ATTR + '="1"] {',
+    dialog + " {",
+    "  --stk-comments-content-width: 1120px;",
     "  width: 96vw !important;",
     "  height: 92vh !important;",
     "  max-width: none !important;",
     "  max-height: none !important;",
+    "  border-radius: 20px !important;",
+    "  border-color: rgb(var(--s-outline-variant) / 0.35) !important;",
+    "  box-shadow: 0 28px 72px -20px rgb(0 0 0 / 0.45), 0 8px 24px -10px rgb(0 0 0 / 0.22) !important;",
+    "}",
+    overlay + " {",
+    "  background-color: rgb(0 0 0 / 0.55) !important;",
+    "  -webkit-backdrop-filter: blur(6px) saturate(1.05);",
+    "  backdrop-filter: blur(6px) saturate(1.05);",
+    "}",
+    content + " {",
+    "  display: flex;",
+    "  flex-direction: column;",
+    "  overflow: hidden !important;",
+    "}",
+    title + " {",
+    "  box-sizing: border-box;",
+    "  width: 100%;",
+    "  max-width: var(--stk-comments-content-width);",
+    "  margin: 0 auto;",
+    "  padding: 18px 52px 10px 20px !important;",
+    "  letter-spacing: -0.01em;",
+    "}",
+    close + " {",
+    "  top: 14px !important;",
+    "  right: max(12px, calc((100% - var(--stk-comments-content-width)) / 2 + 8px)) !important;",
+    "}",
+    root + " {",
+    "  box-sizing: border-box;",
+    "  width: 100%;",
+    "  max-width: var(--stk-comments-content-width);",
+    "  height: 100%;",
+    "  min-height: 0;",
+    "  margin: 0 auto;",
+    "  gap: 10px !important;",
+    "}",
+    toolbar + " {",
+    "  padding: 0 2px;",
+    "}",
+    scroll + " {",
+    "  padding-right: 6px !important;",
+    "  overscroll-behavior: contain;",
+    "  scrollbar-width: thin;",
+    "  scrollbar-color: rgb(var(--s-on-surface) / 0.18) transparent;",
+    "}",
+    scroll + "::-webkit-scrollbar {",
+    "  width: 10px;",
+    "}",
+    scroll + "::-webkit-scrollbar-track {",
+    "  background: transparent;",
+    "}",
+    scroll + "::-webkit-scrollbar-thumb {",
+    "  background-color: rgb(var(--s-on-surface) / 0.16);",
+    "  border: 3px solid transparent;",
+    "  border-radius: 999px;",
+    "  background-clip: padding-box;",
+    "}",
+    scroll + "::-webkit-scrollbar-thumb:hover {",
+    "  background-color: rgb(var(--s-on-surface) / 0.32);",
+    "}",
+    list + " {",
+    "  display: flex;",
+    "  flex-direction: column;",
+    "  gap: 10px;",
+    "}",
+    list + " > ." + CLASS_NAMES.card + " {",
+    "  margin-top: 0 !important;",
+    "  min-width: 0;",
+    "}",
+    card + " {",
+    "  border-radius: 12px !important;",
+    "  border-color: rgb(var(--s-outline-variant) / 0.32) !important;",
+    "  padding: 12px 14px !important;",
+    "  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);",
+    "  transition: border-color 180ms ease, box-shadow 180ms ease;",
+    "}",
+    card + ":hover {",
+    "  border-color: rgb(var(--s-primary) / 0.35) !important;",
+    "  box-shadow: 0 6px 18px -8px rgb(0 0 0 / 0.22);",
+    "}",
+    footer + " {",
+    "  margin-top: -2px;",
+    "  padding: 10px 2px 0;",
+    "  border-top: 1px solid rgb(var(--s-outline-variant) / 0.32);",
+    "  color: rgb(var(--s-on-surface-variant) / 0.85);",
+    "  line-height: 1.4;",
+    "}",
+    "@media (min-width: 1280px) {",
+    "  " + list + " {",
+    "    display: grid;",
+    "    grid-template-columns: repeat(2, minmax(0, 1fr));",
+    "    gap: 12px;",
+    "    align-items: stretch;",
+    "  }",
+    "  " + card + " {",
+    "    break-inside: avoid;",
+    "  }",
+    "}",
+    "@media (prefers-reduced-motion: reduce) {",
+    "  " + overlay + " {",
+    "    -webkit-backdrop-filter: none;",
+    "    backdrop-filter: none;",
+    "  }",
+    "  " + card + " {",
+    "    transition: none;",
+    "  }",
     "}",
   ].join("\n");
 }
@@ -45,18 +176,93 @@ function styleCss() {
  * 在渲染进程执行的页面脚本（通过 toString 传到主进程再 executeJavaScript）。
  * 必须自包含：不能引用本模块作用域里的变量。
  * @param command - "apply" 注入样式与观察器；"remove" 撤销全部改动
- * @param cfg - 常量配置（样式 id、标记属性、匹配用的宽高 token）
+ * @param cfg - 常量配置（样式 id、标记属性、自定义 class、匹配用的宽高 token）
  */
 function pageWorker(command, cfg) {
   var doc = typeof document !== "undefined" ? document : null;
   var win = typeof window !== "undefined" ? window : null;
   if (!doc || !doc.documentElement) return { ok: false, error: "no-document" };
 
+  var cls = cfg.classes;
+  var classNames = [
+    cls.content,
+    cls.title,
+    cls.close,
+    cls.root,
+    cls.toolbar,
+    cls.scroll,
+    cls.list,
+    cls.card,
+    cls.footer,
+  ];
+
+  function elements(parent) {
+    var out = [];
+    if (!parent || !parent.children) return out;
+    for (var i = 0; i < parent.children.length; i += 1) out.push(parent.children[i]);
+    return out;
+  }
+
+  function addClass(el, name) {
+    if (!el || !name) return;
+    if (el.classList) {
+      if (!el.classList.contains(name)) el.classList.add(name);
+      return;
+    }
+    var current = el.getAttribute && el.getAttribute("class") ? String(el.getAttribute("class")) : "";
+    var parts = current ? current.split(/\s+/) : [];
+    if (parts.indexOf(name) === -1) {
+      parts.push(name);
+      if (el.setAttribute) el.setAttribute("class", parts.join(" "));
+    }
+  }
+
+  function removeClass(el, name) {
+    if (!el || !name) return;
+    if (el.classList) {
+      if (el.classList.contains(name)) el.classList.remove(name);
+      return;
+    }
+    var current = el.getAttribute && el.getAttribute("class") ? String(el.getAttribute("class")) : "";
+    var parts = current ? current.split(/\s+/) : [];
+    var kept = [];
+    for (var i = 0; i < parts.length; i += 1) {
+      if (parts[i] && parts[i] !== name) kept.push(parts[i]);
+    }
+    if (el.setAttribute) el.setAttribute("class", kept.join(" "));
+  }
+
+  function clearClasses(node) {
+    if (!node) return;
+    for (var n = 0; n < classNames.length; n += 1) removeClass(node, classNames[n]);
+    var kids = elements(node);
+    for (var i = 0; i < kids.length; i += 1) clearClasses(kids[i]);
+  }
+
+  function hasSelector(node, selector) {
+    try {
+      return !!(node && node.querySelector && node.querySelector(selector));
+    } catch (error) {
+      return false;
+    }
+  }
+
   function removeAll() {
     var style = doc.getElementById(cfg.styleId);
     if (style && style.parentNode) style.parentNode.removeChild(style);
     var marked = doc.querySelectorAll("[" + cfg.dialogAttr + "]");
-    for (var i = 0; i < marked.length; i += 1) marked[i].removeAttribute(cfg.dialogAttr);
+    for (var i = 0; i < marked.length; i += 1) {
+      if (marked[i].hasAttribute(cfg.dialogAttr)) marked[i].removeAttribute(cfg.dialogAttr);
+      clearClasses(marked[i]);
+    }
+    var overlays = doc.querySelectorAll("[" + cfg.overlayAttr + "]");
+    for (var j = 0; j < overlays.length; j += 1) overlays[j].removeAttribute(cfg.overlayAttr);
+    try {
+      var leftovers = doc.querySelectorAll("." + classNames.join(", ."));
+      for (var k = 0; k < leftovers.length; k += 1) {
+        for (var c = 0; c < classNames.length; c += 1) removeClass(leftovers[k], classNames[c]);
+      }
+    } catch (error) { /* ignore */ }
     var state = win && win[cfg.windowKey];
     if (state && state.observer) {
       try { state.observer.disconnect(); } catch (error) { /* ignore */ }
@@ -87,19 +293,113 @@ function pageWorker(command, cfg) {
     return width.indexOf(cfg.widthToken) !== -1 && height.indexOf(cfg.heightToken) !== -1;
   }
 
+  function isScrollable(node) {
+    try {
+      if (win && typeof win.getComputedStyle === "function") {
+        var computed = win.getComputedStyle(node);
+        if (computed && /(auto|scroll)/.test(String(computed.overflowY || ""))) return true;
+      }
+    } catch (error) { /* ignore */ }
+    var value = node.getAttribute ? String(node.getAttribute("class") || "") : "";
+    return /\boverflow-y-(auto|scroll)\b/.test(value);
+  }
+
+  /** 给评论弹窗内部结构打自定义 class；失败时等待下一次 DOM 变化重试 */
+  function tagDialog(dialog) {
+    var direct = elements(dialog);
+    var slot = null;
+    for (var i = 0; i < direct.length; i += 1) {
+      if (hasSelector(direct[i], '[role="tablist"]')) {
+        slot = direct[i];
+        break;
+      }
+    }
+    if (!slot) return false;
+    var root = slot.firstElementChild || elements(slot)[0];
+    if (!root || !root.children || root.children.length < 2) return false;
+    var toolbar = root.children[0];
+    if (!hasSelector(toolbar, '[role="tablist"]')) return false;
+    var middle = root.children[1];
+    var footer = root.children.length >= 3 ? root.children[root.children.length - 1] : null;
+
+    var titleMarked = false;
+    for (var t = 0; t < direct.length; t += 1) {
+      if (direct[t] === slot) continue;
+      if (hasSelector(direct[t], "h2") || hasSelector(direct[t], '[role="heading"]')) {
+        addClass(direct[t], cls.title);
+        titleMarked = true;
+        break;
+      }
+    }
+    if (!titleMarked) {
+      for (var q = 0; q < direct.length; q += 1) {
+        if (direct[q] === slot) break;
+        var titleTag = direct[q].tagName ? String(direct[q].tagName).toUpperCase() : "";
+        if (titleTag !== "BUTTON" && direct[q].children && direct[q].children.length) {
+          addClass(direct[q], cls.title);
+          break;
+        }
+      }
+    }
+    for (var b = 0; b < direct.length; b += 1) {
+      var tag = direct[b].tagName ? String(direct[b].tagName).toUpperCase() : "";
+      if (tag === "BUTTON") addClass(direct[b], cls.close);
+    }
+    addClass(slot, cls.content);
+    addClass(root, cls.root);
+    addClass(toolbar, cls.toolbar);
+
+    if (isScrollable(middle)) {
+      addClass(middle, cls.scroll);
+      var list = middle.firstElementChild || elements(middle)[0];
+      if (list) {
+        addClass(list, cls.list);
+        var cards = elements(list);
+        for (var c = 0; c < cards.length; c += 1) addClass(cards[c], cls.card);
+      }
+    }
+    if (footer) addClass(footer, cls.footer);
+    return true;
+  }
+
+  function unmarkDialog(dialog) {
+    if (dialog.hasAttribute(cfg.dialogAttr)) dialog.removeAttribute(cfg.dialogAttr);
+    clearClasses(dialog);
+  }
+
+  function syncOverlays(matched) {
+    var desired = [];
+    for (var i = 0; i < matched.length; i += 1) {
+      var prev = matched[i].previousElementSibling;
+      if (prev && typeof prev.hasAttribute === "function" && prev.hasAttribute("data-dialog-overlay")) {
+        if (desired.indexOf(prev) === -1) desired.push(prev);
+      }
+    }
+    var marked = doc.querySelectorAll("[" + cfg.overlayAttr + "]");
+    for (var j = 0; j < marked.length; j += 1) {
+      if (desired.indexOf(marked[j]) === -1) marked[j].removeAttribute(cfg.overlayAttr);
+    }
+    for (var k = 0; k < desired.length; k += 1) {
+      if (desired[k].getAttribute(cfg.overlayAttr) !== "1") desired[k].setAttribute(cfg.overlayAttr, "1");
+    }
+  }
+
   function sweep() {
     var list = doc.querySelectorAll("[data-dialog-content]");
-    var count = 0;
+    var matched = [];
     for (var i = 0; i < list.length; i += 1) {
       var node = list[i];
       if (matches(node)) {
+        matched.push(node);
         if (node.getAttribute(cfg.dialogAttr) !== "1") node.setAttribute(cfg.dialogAttr, "1");
-        count += 1;
+        clearClasses(node);
+        tagDialog(node);
       } else if (node.hasAttribute(cfg.dialogAttr)) {
-        node.removeAttribute(cfg.dialogAttr);
+        unmarkDialog(node);
       }
     }
-    return count;
+    syncOverlays(matched);
+    return matched.length;
   }
 
   var state = win[cfg.windowKey] || {};
@@ -122,9 +422,11 @@ function buildPageCode(command) {
   var cfg = {
     styleId: STYLE_ID,
     dialogAttr: DIALOG_ATTR,
+    overlayAttr: OVERLAY_ATTR,
     windowKey: WINDOW_KEY,
     widthToken: COMMENT_WIDTH_TOKEN,
     heightToken: COMMENT_HEIGHT_TOKEN,
+    classes: CLASS_NAMES,
     css: styleCss(),
   };
   return "(" + pageWorker.toString() + ")(" + JSON.stringify(command) + "," + JSON.stringify(cfg) + ")";
@@ -513,8 +815,10 @@ module.exports = {
   buildPageCode,
   styleCss,
   detectHostRuntime,
+  CLASS_NAMES,
   STYLE_ID,
   DIALOG_ATTR,
+  OVERLAY_ATTR,
   WINDOW_KEY,
   COMMENT_WIDTH_TOKEN,
   COMMENT_HEIGHT_TOKEN,

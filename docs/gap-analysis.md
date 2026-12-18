@@ -1,4 +1,4 @@
-# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v1.2.0 修订版）
+# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v1.2.1 修订版）
 
 > 本文取代 v1.1.0 的旧版差距分析。v1.1.0 把「定时关闭、播放历史、音量渐入、复制歌词、复制歌名/ID/链接」等当成 Next 缺失，实际 Next 1.2.1 已经内置，属于误判；v1.2.0 起这些功能全部从插件移除，只保留 Next 确实没有的能力。
 
@@ -15,7 +15,7 @@
 
 | # | 缺口 | 旧版位置 | Next 1.2.1 现状 | 插件 API 能否补齐 | 结论 |
 |---|------|----------|-----------------|-------------------|------|
-| 1 | 评论独立全页 | `/comment` 路由 + `views/Comment.vue`，独立页面 | 只有评论弹窗 `MusicCommentsDialog.vue`（固定 `min(860px, 92vw)` × `min(720px, 84vh)`） | 公开 API 无页面/样式入口；唯一可行的是受限样式注入，把宿主评论弹窗放大到近全屏（非公开能力，有风险） | **可做（仅评论全屏，v1.2.0 已实现，默认开启）** |
+| 1 | 评论独立全页 | `/comment` 路由 + `views/Comment.vue`，独立页面 | 只有评论弹窗 `MusicCommentsDialog.vue`（固定 `min(860px, 92vw)` × `min(720px, 84vh)`） | 公开 API 无页面/样式入口；唯一可行的是受限样式注入，把宿主评论弹窗放大到近全屏（非公开能力，有风险） | **可做（仅评论全屏，v1.2.0 已实现、v1.2.1 视觉打磨，默认开启）** |
 | 2 | MV / 视频 | `/video`、搜索视频、歌手视频、我的视频页 + `/mv/*`、`/video/*` 接口 | 无视频路由/页面/播放器；三平台 API 模块均无 MV/视频模块 | 无法内嵌播放视频；`openUrl` 只能打开外部网页近似 | **做不了**（最多浏览器打开） |
 | 3 | 电台 / 播客 | 热门播客、分类、电台详情、搜索电台、收藏电台 + `/dj/*` 全套接口 | 无电台/播客路由、页面、接口模块；搜索页只有歌曲/专辑/歌手/歌单 4 个 tab | 无列表/详情 UI，宿主也无 `/dj/*` 接口模块；最多打开网页 | **做不了**（最多浏览器打开） |
 | 4 | 排行榜 | `/discover/toplists` 官方榜/特色榜/歌手榜 + `/toplist`、`/toplist/detail` | 网易云无榜单接口模块，无页面；QQ 音乐仅内部 `leaderboard` 模块，`src/` 无任何调用 | 宿主无可用列表 UI；插件无法渲染榜单/选择分类 | **做不了**（最多浏览器打开） |
@@ -143,31 +143,31 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
    - 遍历 `BrowserWindow.getAllWindows()`，只选主窗口（URL 匹配 `/renderer/index.html` 或开发服务器本地根路径 / localhost 根路径），等待加载完成；
    - 调用 `webContents.executeJavaScript(pageCode, true)`；
    - 返回结果后在主进程 `setTimeout(() => process._debugEnd(), 600)` 关闭本次打开的 inspector。
-5. 渲染进程页面脚本：
-   - 插入带唯一 id `splayer-next-toolkit-comments-fullscreen` 的 `<style>`：
-     `[data-dialog-content][data-splayer-toolkit-comments="1"] { width: 96vw !important; height: 92vh !important; max-width: none !important; max-height: none !important; }`
+5. 渲染进程页面脚本（v1.2.1 视觉打磨）：
+   - 插入带唯一 id `splayer-next-toolkit-comments-fullscreen` 的 `<style>`：把 `[data-dialog-content][data-splayer-toolkit-comments="1"]` 放大为 `96vw × 92vh` 且取消最大宽高，并精修圆角 20px、阴影、20px 边框色；内部用 `--stk-comments-content-width: 1120px` 限宽居中，`≥1280px` 评论列表两列 Grid；卡片圆角/内边距/悬停、滚动条、底栏分隔、标题/关闭按钮对齐都用宿主 CSS 变量。
+   - 给评论弹窗内部结构打自定义 class（`stk-comments-content/title/close/root/toolbar/scroll/list/card/footer`），CSS 只依赖这些 class，不依赖 Tailwind 工具类名/次序；若 `[data-dialog-overlay]` 是弹窗的紧邻上一个兄弟节点，则打 `data-splayer-toolkit-comments-overlay="1"`，只对该遮罩加深到 55% + `blur(6px)`；不是紧邻就跳过，不误伤其他弹窗遮罩。
    - 用 `MutationObserver` 监听 `documentElement` 的 `childList + subtree + style` 属性变化，只给内联 `style.width` 含 `860px` 且 `style.height` 含 `720px` 的 `[data-dialog-content]` 打标记 `data-splayer-toolkit-comments="1"`。其他 SDialog（默认 `460px` / `auto`）不受影响。
-   - `MusicCommentsDialog` 带 `destroy-on-close`，每次重新打开都会重新挂载 DOM，由 MutationObserver 自动补标记；不使用全局 `*`、`body`、`html`、`#app` 等选择器。
+   - `MusicCommentsDialog` 带 `destroy-on-close`，每次重新打开都会重新挂载 DOM，由 MutationObserver 自动补标记/补 class；不使用全局 `*`、`body`、`html`、`#app` 等选择器。
    - 失败（非 Electron 测试环境、找不到宿主 Node、inspector 端口被占用、目标未出现、主进程桥接异常）一律静默，不弹 toast、不抛到宿主；通过 `splayer.log.warn` 只记录一次。
 6. 设置「评论全屏」（默认开启）：
    - 开启：`start()` 时注入（inspector 已有属于同 PID 的 target 则复用，不重复开/关）。
-   - 关闭：再次走同一路径执行 `remove`，删除 `<style>`、移除全部标记、`observer.disconnect()`、清理 `window` 上的状态键；重新打开再执行 `apply`。
+   - 关闭：再次走同一路径执行 `remove`，删除 `<style>`、移除弹窗标记/遮罩标记/全部 `stk-comments-*` class、`observer.disconnect()`、清理 `window` 上的状态键；重新打开再执行 `apply`。
    - 若启动时该设置已为关闭：执行一次 `remove` 清理上次异常退出可能残留的注入（幂等，无残留时无副作用）。
 
 ### 风险与已知限制
 
 - **非公开能力 / 权限越界**：路径通过 `Buffer` 原型逃逸 vm 沙箱，再借 Node inspector 进入主进程；`@grant` 只能声明公开权限（`network control ui api`），宿主权限模型无法表达或授权「debug/inspector」能力。这与 issue #31 被市场拒绝的原因之一（申请权限与实际能力不符）同类，**插件市场上架审核可能被拒**；如需严格合规，应移除本功能，等宿主提供官方全屏/UI 扩展点。
-- **宿主内部结构依赖**：匹配依赖 `SDialog` 的 `data-dialog-content`、评论弹窗传入的 `width="min(860px, 92vw)"` / `height="min(720px, 84vh)"` 字符串、`MainLayout` 挂载方式。Next 升级时若修改弹窗实现、尺寸、类名或改为 portal/shadow DOM，可能匹配不到或误匹配；注入失败时静默降级，不会破坏宿主，但功能会失效。
+- **宿主内部结构依赖**：匹配依赖 `SDialog` 的 `data-dialog-content`、评论弹窗传入的 `width="min(860px, 92vw)"` / `height="min(720px, 84vh)"` 字符串、`MainLayout` 挂载方式；视觉打磨还依赖 `MusicCommentsDialog` / `SDialog` 内部 DOM 顺序和相邻 `[data-dialog-overlay]` 兄弟节点。Next 升级时若修改弹窗实现、尺寸、结构、类名或改为 portal/shadow DOM，可能匹配不到或误匹配；注入失败时静默降级，不会破坏宿主，但功能会失效（结构变化时尺寸可能仍生效，内部 class/遮罩效果会跳过）。
 - **主进程入口与 URL 依赖**：`createRequire` 候选路径依赖 Next 的打包结构（`resources/app.asar/out/main/index.js` 或解包 `app/out/main/index.js`）；开发模式依赖本地根 URL（`http://localhost:<port>/#/...`）。路径改变时注入失败（仅日志一次）。
 - **SSL/ws 与端口**：Node inspector 固定使用 `127.0.0.1:9229` 且无认证；若 9229 被其他进程占用，`_debugProcess` 会静默失败、无法注入（不影响其他功能）。注入期间本机其他进程理论上可连上该临时 inspector，主进程桥接完成约 600ms 后自动 `_debugEnd`；如果桥接根本没跑起来，插件侧会尽力再通过 CDP 让主进程调用 `_debugEnd`；进程异常退出时端口会随进程释放。
 - **关闭/卸载清理限制**：已查 Next `host.worker.ts` 的 `disposeRecord`（`:464-486`）与 `unloadPlugin`（`:488-493`）只清理定时器、在途请求、回调和 `vm` 上下文，**没有插件卸载/停用钩子，也不会重载渲染进程**。因此：
   - 通过插件设置关闭「评论全屏」可立即撤销（推荐方式）；
   - 直接停用/卸载插件时，已注入的样式与 observer 会保留到应用重启（或下一个已启用插件重新注入/撤销前）；不会自动清理，这是已知限制。
   - 宿主主窗口重新加载（刷新）后注入会丢失，需要重新开关设置或重启应用。
-- **不碰的东西**：不修改 Matugen 等宿主外部配置，不读写宿主配置文件，不改写其他 SDialog/其他窗口，不发起额外网络请求；只在主窗口渲染进程内注入一个 `<style>` + 一个属性标记 + 一个 observer。
+- **不碰的东西**：不修改 Matugen 等宿主外部配置，不读写宿主配置文件，不改写其他 SDialog/其他窗口，不发起额外网络请求；只在主窗口渲染进程内注入一个 `<style>` + 弹窗/遮罩标记属性 + 自定义 class + 一个 observer。
 - **清理验证**：本地 Node v26 用「子进程调用 `_debugProcess(parentPid)` → 主进程执行桥接 → 自动 `_debugEnd` → 9229 关闭」验证过完整链路；同时确认 `_debugEnd()` 只关闭调用者自己的 inspector，所以关闭必须由主进程桥接内的 `process._debugEnd()` 完成，插件侧调用无效，仅作兜底。
 
-## 四、v1.2.0 插件保留功能与 Next 的关系
+## 四、v1.2.1 插件保留功能与 Next 的关系
 
 | 插件功能 | 是否 Next 已有 | 说明 |
 |----------|----------------|------|
@@ -179,4 +179,4 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 夜间降低音量上限 / 夜间时段（2 个设置） | 无 | 同属音量限制 |
 | 评论全屏设置项 | 无 | 见上 |
 
-插件 v1.2.0 共 7 个设置项、1 个歌曲菜单项、2 个元数据源（歌词、封面）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 为 `network control ui api`，与公开 API 实际调用一致（无 `library`）。
+插件 v1.2.1 共 7 个设置项、1 个歌曲菜单项、2 个元数据源（歌词、封面）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 为 `network control ui api`，与公开 API 实际调用一致（无 `library`）。

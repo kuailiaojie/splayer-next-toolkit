@@ -41,7 +41,7 @@ function manifest() {
     " * @author kxin",
     " * @homepage https://github.com/kuailiaojie/splayer-next-toolkit",
     " * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js",
-    " * @changelog v1.2.0：移除 Next 已自带的功能（定时关闭、切歌渐入、播放记录、复制歌词、复制歌名与链接）；新增评论全屏（默认开，可关，失败静默降级）；保留歌词/封面补全、音量上限与夜间限制、复制热门评论",
+    " * @changelog v1.2.1：评论全屏视觉打磨——宽屏内容限宽 1120px 居中、≥1280px 评论双列；给弹窗内部结构打 stk-comments-* class，优化卡片圆角内边距悬停、滚动条、底栏分隔、弹窗圆角阴影与相邻遮罩模糊；撤销时清理全部 class/属性",
     " * @apiLevel " + API_LEVEL,
     " * @grant " + GRANT.join(" "),
     " */",
