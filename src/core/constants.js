@@ -5,7 +5,7 @@
  * 所有功能模块共用，避免各自硬编码字符串。
  */
 const PLUGIN_ID = "kxin.splayer-next-toolkit";
-const PLUGIN_VERSION = "1.2.1";
+const PLUGIN_VERSION = "1.3.0";
 
 /** 宿主 API 级别：musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5 */
 const API_LEVEL = 5;
@@ -21,9 +21,10 @@ const SETTING = Object.freeze({
   volumeNightRange: "volumeNightRange",
 });
 
-/** 菜单 ID：只保留宿主评论弹窗做不到的「一键复制热门评论」 */
+/** 菜单 ID：复制热门评论、相似歌曲 */
 const MENU = Object.freeze({
   commentCopyHot: "commentCopyHot",
+  similarSongs: "similarSongs",
 });
 
 module.exports = {

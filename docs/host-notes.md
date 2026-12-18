@@ -1,11 +1,11 @@
-# SPlayer Next 宿主能力与插件注入路径笔记（v1.2.1）
+# SPlayer Next 宿主能力与插件注入路径笔记（v1.3.0）
 
-本文记录 v1.2.1 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果和后续维护检查点，避免以后重复踩坑或误判。
+本文记录 v1.3.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果和后续维护检查点，避免以后重复踩坑或误判。
 
 ## 1. 分析基线
 
 - 宿主仓库：`SPlayer-Dev/SPlayer-Next`，tag `v1.2.1`（commit `3983c94`，`package.json` 版本 `1.2.1`）。
-- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v1.2.1。
+- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v1.3.0。
 - 宿主插件文档（仓库内）：`docs/plugins/api.md`、`docs/plugins/source.md`、`docs/plugins/control.md`、`docs/plugins/development.md`、`docs/plugins-usage.md`。
 
 ## 2. 插件运行环境
@@ -27,7 +27,7 @@
 
 - 权限清单：`shared/types/plugin.ts:37`：`PLUGIN_GRANTS = ["network", "control", "ui", "library", "api"]`。
 - 宿主解析脚本头部 `@grant` 时**总是先加入 `network`**（`electron/main/plugins/loader.ts:159-166` 的 `deriveGrants`），再去重合并声明的权限。也就是说即使不写 `@grant network`，插件也默认有联网权限。
-- 插件 v1.2.1 头部声明：`@grant network control ui api`，对应实际公开 API 调用：
+- 插件 v1.3.0 头部声明：`@grant network control ui api`（与 v1.2.1 相同，v1.3.0 未新增权限），对应实际公开 API 调用：
   - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；也是宿主默认授予项。
   - `api`：`splayer.api.call(...)` 读取评论。
   - `ui`：歌曲菜单 `menus` 与菜单返回 `toast`。
@@ -147,7 +147,25 @@
   - `test/comment-fullscreen.test.js` 覆盖：样式关键规则（`96vw × 92vh`、`1120px` 限宽、`≥1280px` 两列、卡片/滚动条/底栏、宿主 CSS 变量、仅标记遮罩）、模拟 DOM 下内部 class 标记与相邻遮罩标记/回退/幂等、observer 补标记新卡片与重开、尺寸变化取消标记、remove 清理样式/属性/class/observer/window 状态、非 Electron 跳过、默认开启/关闭撤销/重新开启、启动即关闭时清理残留、失败只告警一次、transport 返回失败不抛错。
   - 这些测试不覆盖真实 Electron 主进程/CDP（见上面的本地手工模拟验证与发布前真机验证建议）。
 
-## 4. 维护检查点（Next 升级时逐项检查）
+## 4. 相似歌曲（v1.3.0）：推荐接口与入队语义
+
+### 4.1 网易云相似歌曲推荐接口事实
+
+- 地址：`POST https://music.163.com/api/discovery/simiSong`；请求头 `Content-Type: application/x-www-form-urlencoded`，表单 `songid=<id>&limit=20&offset=0`。
+- 免登录、免 Cookie，也不需要 Referer / User-Agent；响应为 `{ code: 200, songs: [ ... ] }`。
+- **每次固定最多返回 5 首**：`limit` 写多大都只返回 5 首，`offset` 不生效（翻页拿不到更多）。实测 5 次请求（L1 + 4 次 L2 并行）约 1 秒。
+- 每首字段：`id`（number）、`name`、`duration`（ms）、`artists: [{ id, name }]`、`album: { id, name, picUrl }`、`fee`、`mark`、`alia` / `alias`（string[]）。
+  - 注意字段名是 `artists` / `album` / `duration`，**不是** cloudsearch 的 `ar` / `al` / `dt`。
+- 插件 BFS 策略：先以种子 id 请求一次 L1；不足 20 首时取 L1 前 4 首各自请求一次 L2，用 `Promise.all` 并行，合并时按 id 去重、剔除种子自身、保持 L1 在前 L2 在后，截断到 20 首。整体最多 2 轮请求，适配 `menuClick` 的 15 秒超时。
+- 非网易云曲目（QQ / 酷狗）：宿主公开 API `splayer.music.searchOnline({ platform: "netease", query: "<歌名> <歌手1> <歌手2>", limit: 10 })` 返回完整 Track 数组（含 `id` / `title` / `artists` / `duration`）；插件用 `titleMatchScore` + `artistMatchLevel` 打分（要求歌名命中、曲目有歌手时歌手命中，时长差 ≤ 3s 加 2 分、≤ 8s 加 1 分，> 8s 淘汰）选出网易云种子 id。若直接用原曲目 `track.id` 当种子，因平台 id 空间不同会返回 0 首，所以必须回退到搜索找种子。
+- 菜单项通过 `sources: ["netease", "qqmusic", "kugou"]` 声明支持的曲目来源，宿主 `useTrackMenu.ts` 按 `menu.sources.includes(track.source)` 过滤，本地 / 流媒体曲目不会显示该菜单。
+
+### 4.2 `player.addToQueue` 去重语义
+
+- 宿主 `player.addToQueue(tracks, "next")` 最终进入主进程队列的 `insertManyToQueue`，**按 track id 去重**（已在队列中的曲目会被跳过），返回值 `{ count }` 是实际插入的曲目数，而不是传入数组长度。
+- 插件据此给提示：`count > 0` → 「已加入 N 首相似歌曲」；`count === 0` → 「相似歌曲已在队列」。传入的 Track 对齐宿主 `electron/main/services/music/onlineSearch.ts` 的 `neteaseToTrack`（`source: "netease"`、`artists[].id` / `album.id` 字符串化、`cover` 追加 `?param=300y300`、`coverOriginal` 为 `1024y1024`、`mark & (1 << 20)` 作为 `explicit`）。
+
+## 5. 维护检查点（Next 升级时逐项检查）
 
 1. `MusicCommentsDialog.vue` 是否仍用 `SDialog`，`width="min(860px, 92vw)"`、`height="min(720px, 84vh)"` 是否变化；若变化，同步 `COMMENT_WIDTH_TOKEN` / `COMMENT_HEIGHT_TOKEN`。
 2. `SDialog.vue` 是否仍把内联 `width/height` 放在 `[data-dialog-content]` 元素上；遮罩 `[data-dialog-overlay]` 与内容是否仍为 `DialogPortal` 内相邻兄弟节点；是否新增 shadow DOM/portal 或修改尺寸实现。
@@ -158,3 +176,4 @@
 6. 检查 `host.worker.ts` 是否仍暴露 `Buffer` 且 `codeGeneration.strings: true`；若沙箱收紧，评论全屏会静默跳过（需重新评估是否保留此功能）。
 7. 检查插件卸载/停用是否新增清理钩子或渲染进程重载；若有，应在卸载时调用 `deactivate()` 并更新 README 限制说明。
 8. 确认 `@grant` 与实际公开 API 调用一致，不申请 `library`；若宿主新增专用 UI/评论全屏 API，优先迁移到公开 API 并删除注入逻辑。
+9. 检查相似歌曲接口 `music.163.com/api/discovery/simiSong` 是否仍每次返回 5 首、字段名是否变化，以及宿主队列 `insertManyToQueue` 的按 id 去重与 `{ count }` 语义是否保持；若宿主新增官方相似歌曲/漫游 API，优先迁移。

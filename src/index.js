@@ -2,7 +2,7 @@
 
 /**
  * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
- * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、评论全屏）。
+ * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、评论全屏）。
  * 本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
  */
 const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = require("./core/constants");
@@ -11,6 +11,7 @@ const { createCommentTools } = require("./features/comment-tools");
 const { createLyricFallback } = require("./features/lyric-fallback");
 const { createCoverFallback } = require("./features/cover-fallback");
 const { createCommentFullscreen } = require("./features/comment-fullscreen");
+const { createSimilarSongs } = require("./features/similar-songs");
 
 /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
 function buildSettings() {
@@ -81,13 +82,14 @@ function createToolkit(ctx) {
   const comments = createCommentTools(context);
   const lyric = createLyricFallback(context);
   const cover = createCoverFallback(context);
+  const similar = createSimilarSongs(context);
   const fullscreen = createCommentFullscreen(context, {
     transport: ctx.commentFullscreenTransport,
   });
 
-  /** 汇总菜单：只剩宿主评论弹窗没有的「复制热门评论」 */
+  /** 汇总菜单：复制热门评论 + 相似歌曲 */
   function buildMenus() {
-    return comments.menus();
+    return comments.menus().concat(similar.menus());
   }
 
   /** 汇总元数据扩展源 */
@@ -99,7 +101,9 @@ function createToolkit(ctx) {
     const menuId = req && req.menuId;
     const track = (req && req.track) || null;
     const res = await comments.onMenuClick(menuId, track);
-    return res || {};
+    if (res) return res;
+    const similarRes = await similar.onMenuClick(menuId, track);
+    return similarRes || {};
   }
 
   function onSettingChange(key, value) {
@@ -164,6 +168,7 @@ function createToolkit(ctx) {
     comments: comments,
     lyric: lyric,
     cover: cover,
+    similar: similar,
     fullscreen: fullscreen,
   };
 }

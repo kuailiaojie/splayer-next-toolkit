@@ -43,7 +43,7 @@ const noNetwork = async (url) => { throw new Error("unexpected network request: 
 test("host-sim：按真实 loader 规则解析 dist 清单，就绪后注册并能消费初始快照", async () => {
   const host = loadPlugin({ request: noNetwork });
   assert.equal(host.manifest.id, "kxin.splayer-next-toolkit");
-  assert.equal(host.manifest.version, "1.2.1");
+  assert.equal(host.manifest.version, "1.3.0");
   assert.equal(host.manifest.apiLevel, 5);
   assert.deepEqual(host.manifest.grants.slice().sort(), ["api", "control", "network", "ui"]);
   assert.equal(host.manifest.grants.includes("library"), false);
@@ -63,7 +63,7 @@ test("host-sim：按真实 loader 规则解析 dist 清单，就绪后注册并�
   assert.equal(reg.settings.some((s) => s.key === "sleepMenuEnabled"), false);
   assert.equal(reg.settings.some((s) => s.key === "historyEnabled"), false);
   assert.equal(reg.settings.some((s) => s.key === "fadeInEnabled"), false);
-  assert.deepEqual(reg.menus.map((m) => m.id), [MENU.commentCopyHot]);
+  assert.deepEqual(reg.menus.map((m) => m.id), [MENU.commentCopyHot, MENU.similarSongs]);
   assert.ok(host._test.sources["toolkit-lyric"] && host._test.sources["toolkit-cover"]);
   assert.ok(host._test.logs.some((l) => l.level === "info" && String(l.args[0]).includes("ready")));
 });
@@ -224,4 +224,62 @@ test("host-sim：关闭歌词 / 封面开关后宿主 source 合并仍在，但 
   assert.deepEqual(await host.callAction("musicSearch", { source: "toolkit-cover", keyword: "x" }), { list: [] });
   assert.deepEqual(await host.callAction("musicPic", { source: "toolkit-cover", musicInfo: { id: "1", cover: "https://a" } }), { url: "" });
   assert.equal(router.log.length, 0);
+});
+
+test("host-sim：相似歌曲菜单走 request + 宿主 addToQueue，QQ 曲目走 searchOnline 选种子", async () => {
+  const router = makeRouter()
+    .on((u) => u.hostname === "music.163.com" && u.pathname === "/api/discovery/simiSong", (u, opts) => {
+      assert.equal(opts.method, "POST");
+      assert.equal(opts.headers["Content-Type"], "application/x-www-form-urlencoded");
+      const params = new URLSearchParams(opts.body);
+      const seed = params.get("songid");
+      assert.equal(params.get("limit"), "20");
+      assert.equal(params.get("offset"), "0");
+      return {
+        code: 200,
+        songs: [
+          {
+            id: Number(seed) + 1000,
+            name: "相似" + seed,
+            duration: 200000,
+            artists: [{ id: 1, name: "甲歌手" }],
+            album: { id: 2, name: "专辑", picUrl: "https://p1.music.126.net/a.jpg" },
+            fee: 0,
+            mark: 0,
+          },
+        ],
+      };
+    });
+  const host = loadPlugin({
+    request: router.request,
+    searchOnline: (options) => {
+      assert.equal(options.platform, "netease");
+      assert.equal(options.query, "晴天 甲歌手");
+      assert.equal(options.limit, 10);
+      return {
+        platform: "netease",
+        page: 1,
+        total: 1,
+        hasMore: false,
+        tracks: [{ id: "321", source: "qqmusic", title: "晴天", artists: [{ id: "1", name: "甲歌手" }], duration: 269000 }],
+      };
+    },
+  });
+  await host.flush(25);
+
+  const qqTrack = makeTrack({
+    id: "qq1",
+    source: "qqmusic",
+    title: "晴天",
+    artists: [{ id: "1", name: "甲歌手" }],
+    duration: 269000,
+  });
+  const res = await host.invokeMenu(MENU.similarSongs, qqTrack);
+  // L1 返回 1 首（种子 321 → 1321），不足 20 首再以 1321 做 L2 得 2321，共 2 首
+  assert.equal(res.toast, "已加入 2 首相似歌曲");
+  assert.equal(host._test.calls.searchOnline.length, 1);
+  assert.equal(host._test.calls.addToQueue.length, 1);
+  assert.equal(host._test.calls.addToQueue[0].position, "next");
+  assert.deepEqual(host._test.calls.addToQueue[0].tracks.map((t) => t.id), ["1321", "2321"]);
+  assert.equal(host._test.calls.addToQueue[0].tracks[0].cover, "https://p1.music.126.net/a.jpg?param=300y300");
 });

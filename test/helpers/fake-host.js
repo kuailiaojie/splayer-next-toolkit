@@ -17,9 +17,12 @@ function createFakeHost(options) {
   const playerHandlers = new Map();
   const actionHandlers = new Map();
   const registrations = [];
-  const calls = { setVolume: [], pause: [], notify: [], request: [], play: [], next: [], prev: [], api: [] };
+  const calls = { setVolume: [], pause: [], notify: [], request: [], play: [], next: [], prev: [], api: [], searchOnline: [], addToQueue: [], getQueue: [] };
   const apiResponses = [];
   let apiHandler = null;
+  const searchOnlineResponses = [];
+  let searchOnlineHandler = null;
+  let addToQueueResult = undefined;
   const log = { debug: [], info: [], warn: [], error: [] };
   const responses = [];
   let status = Object.assign(
@@ -93,6 +96,28 @@ function createFakeHost(options) {
       async getStatus() { return Object.assign({}, status); },
       async getNowPlaying() { return { track: null, position: status.positionMs, state: status.state, playing: status.state === "playing", speed: 1, lyricOffsetMs: 0, lyricAvailable: false, lyricLineCount: 0, sendTimestamp: now }; },
       async stop() { status.state = "stopped"; },
+      async addToQueue(tracks, position) {
+        const list = Array.isArray(tracks) ? tracks : [];
+        calls.addToQueue.push({ tracks: list, position: position });
+        if (typeof addToQueueResult === "function") return addToQueueResult(list, position);
+        if (addToQueueResult !== undefined) return addToQueueResult;
+        return { count: list.length };
+      },
+      async getQueue(options) {
+        calls.getQueue.push(Object.assign({}, options || {}));
+        return { tracks: [], total: 0, currentIndex: -1, offset: Number((options && options.offset) || 0) };
+      },
+    },
+    music: {
+      async searchOnline(options) {
+        const opts = Object.assign({}, options || {});
+        calls.searchOnline.push(opts);
+        if (searchOnlineHandler) return searchOnlineHandler(opts);
+        const next = searchOnlineResponses.shift();
+        if (next === undefined) throw new Error("no programmed searchOnline response");
+        if (next instanceof Error) throw next;
+        return next;
+      },
     },
     on(action, handler) { actionHandlers.set(action, handler); },
     // ---- 测试辅助 ----
@@ -104,7 +129,10 @@ function createFakeHost(options) {
       log: log,
       responses: responses,
       apiResponses: apiResponses,
+      searchOnlineResponses: searchOnlineResponses,
       setApiHandler(fn) { apiHandler = fn; },
+      setSearchOnlineHandler(fn) { searchOnlineHandler = fn; },
+      setAddToQueueResult(result) { addToQueueResult = result; },
       get status() { return status; },
       setStatus(patch) { Object.assign(status, patch); },
       changeSetting(key, value) {

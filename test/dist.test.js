@@ -42,7 +42,7 @@ test("dist：清单字段完整且 @apiLevel/@grant 与所用方法一致", () =
   }
   // 用到 API 5 的 cover 候选字段与 total / hasMore；更高的能力未使用
   assert.match(header, /@apiLevel 5/);
-  assert.match(header, /@version 1\.2\.1/);
+  assert.match(header, /@version 1\.3\.0/);
   const grant = /@grant (.*)/.exec(header)[1].trim().split(/\s+/).sort();
   assert.deepEqual(grant, ["api", "control", "network", "ui"], "只申请实际用到的权限");
   assert.doesNotMatch(header, /library\b/);
@@ -80,8 +80,11 @@ test("dist：在无 DOM 的 vm 沙箱中加载后完成注册，菜单与设置�
   assert.equal(reg.controls, true);
   assert.deepEqual(Array.from(reg.events), ["trackChange", "playStateChange"]);
   assert.equal(reg.settings.length, 7);
-  assert.equal(reg.menus.length, 1);
+  assert.equal(reg.menus.length, 2);
   assert.equal(reg.menus[0].id, "commentCopyHot");
+  assert.equal(reg.menus[1].id, "similarSongs");
+  assert.equal(reg.menus[1].label, "相似歌曲");
+  assert.deepEqual(Array.from(reg.menus[1].sources), ["netease", "qqmusic", "kugou"]);
   assert.ok(reg.sources["toolkit-lyric"] && reg.sources["toolkit-cover"]);
 
   host._test.apiResponses.push({

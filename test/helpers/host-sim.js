@@ -149,7 +149,7 @@ function loadPlugin(options) {
   let registration = { events: [], controls: false, settings: [], menus: [] };
   const logs = [];
   const notifications = [];
-  const calls = { register: 0, request: [], setVolume: [], pause: [], play: [], next: [], prev: [], seek: [], api: [] };
+  const calls = { register: 0, request: [], setVolume: [], pause: [], play: [], next: [], prev: [], seek: [], api: [], searchOnline: [], addToQueue: [], getQueue: [] };
   const requestLog = [];
   let ready = false;
   let pendingPrimeTimers = 0;
@@ -334,9 +334,33 @@ function loadPlugin(options) {
           sendTimestamp: Date.now(),
         });
       },
+      addToQueue(tracks, position) {
+        checkGrant("control");
+        const list = Array.isArray(tracks) ? tracks : [];
+        calls.addToQueue.push({ tracks: cloneData(list), position });
+        if (typeof opts.addToQueue === "function") return Promise.resolve(opts.addToQueue(list, position));
+        return Promise.resolve({ count: list.length });
+      },
+      getQueue(options) {
+        checkGrant("control");
+        calls.getQueue.push(cloneData(options || {}));
+        return Promise.resolve({
+          tracks: [],
+          total: 0,
+          currentIndex: -1,
+          offset: Number((options && options.offset) || 0),
+        });
+      },
     },
     music: {
-      searchOnline() { checkGrant("network"); return Promise.reject(new Error("not implemented in host-sim")); },
+      searchOnline(options) {
+        checkGrant("network");
+        calls.searchOnline.push(cloneData(options || {}));
+        if (typeof opts.searchOnline === "function") {
+          return Promise.resolve(opts.searchOnline(options || {}));
+        }
+        return Promise.reject(new Error("not implemented in host-sim"));
+      },
       searchLibrary() { checkGrant("library"); return Promise.resolve({ total: 0, tracks: [] }); },
     },
     api: {

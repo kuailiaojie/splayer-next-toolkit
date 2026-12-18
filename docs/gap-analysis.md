@@ -1,4 +1,4 @@
-# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v1.2.1 修订版）
+# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v1.3.0 修订版）
 
 > 本文取代 v1.1.0 的旧版差距分析。v1.1.0 把「定时关闭、播放历史、音量渐入、复制歌词、复制歌名/ID/链接」等当成 Next 缺失，实际 Next 1.2.1 已经内置，属于误判；v1.2.0 起这些功能全部从插件移除，只保留 Next 确实没有的能力。
 
@@ -22,6 +22,8 @@
 | 5 | 新歌速递 | `/discover/new` 新碟上架/新歌速递（全部/华语/欧美/韩国/日本）+ `/top/song` | 首页只有推荐歌单/雷达/歌手/新碟（`album_new`）；无新歌速递页、无 `/top/song` 模块 | 无列表 UI，宿主没有该接口模块 | **做不了**（最多浏览器打开） |
 | 6 | 歌曲百科 | `/song/wiki` 页：百科简介、收听数据、乐谱、相似歌 + `/song/wiki/summary` 等 | 宿主仅有一个未使用的原始模块 `song_wiki_info`，`src/` 零引用，无页面/弹窗 | 无详情页/富文本渲染 UI；`copyText` 复制一段简介无法还原百科页，只能算残缺；浏览器打开原网页为近似 | **做不了**（最多浏览器打开） |
 | 7 | 手机验证码登录 | 登录框「验证码登录」tab：手机号、发送验证码、校验、登录 | 只有扫码登录（含自动获取/二维码）与手动 Cookie 登录；无手机验证码入口 | 公开 API 无登录表单/按钮扩展点，也不能写入宿主登录态（`setCookie` 不对插件开放）；最多浏览器打开平台网页登录 | **做不了**（最多浏览器打开） |
+
+> 补充（v1.3.0）：旧版的「相似歌曲」区块与「私人漫游」在 Next 1.2.1 没有对应入口（issue #533，仍 open），不属于上表 7 项可由页面缺失直接判定的缺口；插件以「相似歌曲入队」近似实现——点击歌曲菜单把最多 20 首相似歌曲插到当前曲之后，不新增漫游页面。
 
 ### 逐项证据
 
@@ -167,16 +169,17 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 - **不碰的东西**：不修改 Matugen 等宿主外部配置，不读写宿主配置文件，不改写其他 SDialog/其他窗口，不发起额外网络请求；只在主窗口渲染进程内注入一个 `<style>` + 弹窗/遮罩标记属性 + 自定义 class + 一个 observer。
 - **清理验证**：本地 Node v26 用「子进程调用 `_debugProcess(parentPid)` → 主进程执行桥接 → 自动 `_debugEnd` → 9229 关闭」验证过完整链路；同时确认 `_debugEnd()` 只关闭调用者自己的 inspector，所以关闭必须由主进程桥接内的 `process._debugEnd()` 完成，插件侧调用无效，仅作兜底。
 
-## 四、v1.2.1 插件保留功能与 Next 的关系
+## 四、v1.3.0 插件保留功能与 Next 的关系
 
 | 插件功能 | 是否 Next 已有 | 说明 |
 |----------|----------------|------|
 | 评论全屏（设置，默认开） | 无（Next 只有固定大小弹窗） | 本文缺口 #1，通过内部注入实现 |
-| 复制热门评论（歌曲菜单唯一项） | 无（Next 评论弹窗只能浏览/翻页，没有一键复制热门评论） | 使用宿主 `api.call` 读取 `comment_hot`/`comment`/酷狗评论，格式化后返回 `copyText` + `toast` |
+| 复制热门评论（歌曲菜单项之一） | 无（Next 评论弹窗只能浏览/翻页，没有一键复制热门评论） | 使用宿主 `api.call` 读取 `comment_hot`/`comment`/酷狗评论，格式化后返回 `copyText` + `toast` |
+| 相似歌曲（歌曲菜单项之一，默认显示） | 无（Next 无相似歌曲 / 私人漫游入口，issue #533） | 点击后请求网易云相似歌曲推荐并映射为宿主 Track，通过 `player.addToQueue(tracks, "next")` 插到当前曲之后，去重后最多 20 首；QQ / 酷狗曲目先用宿主 `music.searchOnline` 匹配网易云种子 |
 | 歌词补全（设置，默认开） | 无（Next 只有内置来源，缺失时不联网补全） | 注册 `musicSearch/musicLyric` 源，仅在内置来源未命中时兜底（LRCLIB，优先同步歌词） |
 | 封面补全（设置，默认开） | 无（Next 无封面时不会自动匹配） | 注册 `musicSearch/musicPic` 源（iTunes Search，主区服 + 台湾/美国回退，600x600） |
 | 音量上限 / 限制最大音量（设置，默认关） | 无（Next 无全局音量上限与夜间上限） | 通过 `player.getStatus/setVolume` 在切歌/继续播放/设置变化时压回上限；夜间时段上限减半 |
 | 夜间降低音量上限 / 夜间时段（2 个设置） | 无 | 同属音量限制 |
 | 评论全屏设置项 | 无 | 见上 |
 
-插件 v1.2.1 共 7 个设置项、1 个歌曲菜单项、2 个元数据源（歌词、封面）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 为 `network control ui api`，与公开 API 实际调用一致（无 `library`）。
+插件 v1.3.0 共 7 个设置项、2 个歌曲菜单项（复制热门评论、相似歌曲）、2 个元数据源（歌词、封面）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限，`network` 已覆盖 `request` 与 `music.searchOnline`，`control` 覆盖 `player.addToQueue`），与公开 API 实际调用一致（无 `library`）。
