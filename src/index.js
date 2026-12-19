@@ -2,8 +2,8 @@
 
 /**
  * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
- * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、评论全屏）。
- * 本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+ * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
+ * 屏蔽歌曲、评论全屏）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
  */
 const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = require("./core/constants");
 const { createVolumeLimiter } = require("./features/volume-limiter");
@@ -12,6 +12,8 @@ const { createLyricFallback } = require("./features/lyric-fallback");
 const { createCoverFallback } = require("./features/cover-fallback");
 const { createCommentFullscreen } = require("./features/comment-fullscreen");
 const { createSimilarSongs } = require("./features/similar-songs");
+const { createBlacklist } = require("./features/blacklist");
+const { createSimilarRoam } = require("./features/similar-roam");
 
 /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
 function buildSettings() {
@@ -77,6 +79,10 @@ function buildSettings() {
 function createToolkit(ctx) {
   const splayer = ctx.splayer;
   const context = { splayer: splayer };
+  if (typeof ctx.now === "function") context.now = ctx.now;
+  else if (ctx.clock && typeof ctx.clock.now === "function") {
+    context.now = function () { return ctx.clock.now(); };
+  }
 
   const limiter = createVolumeLimiter(context);
   const comments = createCommentTools(context);
@@ -87,9 +93,15 @@ function createToolkit(ctx) {
     transport: ctx.commentFullscreenTransport,
   });
 
-  /** 汇总菜单：复制热门评论 + 相似歌曲 */
+  const blacklist = createBlacklist(context);
+  let roam = null;
+
+  /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游（共 4 项） */
   function buildMenus() {
-    return comments.menus().concat(similar.menus());
+    return comments.menus()
+      .concat(similar.menus())
+      .concat(blacklist.menus())
+      .concat(roam.menus());
   }
 
   /** 汇总元数据扩展源 */
@@ -97,13 +109,31 @@ function createToolkit(ctx) {
     return Object.assign({}, lyric.sources(), cover.sources());
   }
 
+  /** 统一注册 / 重新注册：二次 register 会把最新 menus 推给宿主，用于刷新漫游菜单文案 */
+  function registerAll() {
+    splayer.register({
+      sources: buildSources(),
+      events: ["trackChange", "playStateChange"],
+      controls: true,
+      settings: buildSettings(),
+      menus: buildMenus(),
+    });
+  }
+
+  context.reRegister = registerAll;
+  roam = createSimilarRoam(context, { similar: similar, blacklist: blacklist });
+
   async function onMenuClick(req) {
     const menuId = req && req.menuId;
     const track = (req && req.track) || null;
     const res = await comments.onMenuClick(menuId, track);
     if (res) return res;
     const similarRes = await similar.onMenuClick(menuId, track);
-    return similarRes || {};
+    if (similarRes) return similarRes;
+    const blacklistRes = await blacklist.onMenuClick(menuId, track);
+    if (blacklistRes) return blacklistRes;
+    const roamRes = await roam.onMenuClick(menuId, track);
+    return roamRes || {};
   }
 
   function onSettingChange(key, value) {
@@ -123,21 +153,36 @@ function createToolkit(ctx) {
   }
 
   function start() {
-    splayer.register({
-      sources: buildSources(),
-      events: ["trackChange", "playStateChange"],
-      controls: true,
-      settings: buildSettings(),
-      menus: buildMenus(),
-    });
+    registerAll();
     Object.keys(SETTING).forEach(function (name) {
       splayer.onSettingChange(SETTING[name], function (value) {
         onSettingChange(SETTING[name], value);
       });
     });
 
+    roam.start();
+
+    // 唯一 trackChange 订阅点：先限流，再屏蔽（跳过的曲目不再触发漫游补队），再漫游
     splayer.player.on("trackChange", function (data) {
       limiter.onTrackChange(data);
+      const track = data && data.track;
+      function dispatch() {
+        const blocked = blacklist.onTrackChange(track);
+        if (blocked && blocked.skipped) return null;
+        return roam.onTrackChange(track, blocked);
+      }
+      if (blacklist.isReady() && roam.isReady()) {
+        const result = dispatch();
+        if (result && typeof result.catch === "function") {
+          result.catch(function (error) {
+            try { splayer.log.warn("[toolkit] trackChange handler failed", error); } catch (_) {}
+          });
+        }
+        return;
+      }
+      Promise.all([blacklist.ready(), roam.ready()]).then(dispatch).catch(function (error) {
+        try { splayer.log.warn("[toolkit] trackChange handler failed", error); } catch (_) {}
+      });
     });
     splayer.player.on("playStateChange", function (data) {
       limiter.onPlayStateChange(data);
@@ -164,11 +209,14 @@ function createToolkit(ctx) {
     buildMenus,
     buildSources,
     buildSettings,
+    reRegister: registerAll,
     limiter: limiter,
     comments: comments,
     lyric: lyric,
     cover: cover,
     similar: similar,
+    blacklist: blacklist,
+    roam: roam,
     fullscreen: fullscreen,
   };
 }

@@ -1,12 +1,12 @@
 /**
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
- * @version 1.3.0
- * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、歌词与封面缺失时联网补全、音量上限与夜间限制
+ * @version 1.4.0
+ * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、歌词与封面缺失时联网补全、音量上限与夜间限制
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
- * @changelog v1.3.0：新增「相似歌曲」——歌曲右键菜单 / 底栏「更多」点击「相似歌曲」，取最多 20 首相似歌曲插到当前曲之后；播放仍走宿主官方音源与队列，不新增设置项与权限
+ * @changelog v1.4.0：新增「相似漫游」（菜单开关，队列当前曲之后剩余不足 5 首时自动补最多 20 首相似歌曲到队列末尾，后台失败静默）与「屏蔽歌曲」（菜单切换屏蔽/取消屏蔽，切歌自动跳过屏蔽曲）；修正相似歌曲入队数量提示——先查队列去重，全部已在队列时不发入队请求；不新增设置项与权限
  * @apiLevel 5
  * @grant network control ui api
  */
@@ -42,17 +42,17 @@
   // ---- core/constants.js ----
   __define("core/constants.js", function (module, exports, __load) {
     "use strict";
-    
+
     /**
      * 插件常量：ID、版本、设置键、菜单 ID。
      * 所有功能模块共用，避免各自硬编码字符串。
      */
     const PLUGIN_ID = "kxin.splayer-next-toolkit";
-    const PLUGIN_VERSION = "1.3.0";
-    
+    const PLUGIN_VERSION = "1.4.0";
+
     /** 宿主 API 级别：musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5 */
     const API_LEVEL = 5;
-    
+
     /** 设置键（只保留 Next 没有的能力；默认值合理的细节不暴露为设置） */
     const SETTING = Object.freeze({
       lyricEnabled: "lyricEnabled",
@@ -63,13 +63,15 @@
       volumeNightEnabled: "volumeNightEnabled",
       volumeNightRange: "volumeNightRange",
     });
-    
-    /** 菜单 ID：复制热门评论、相似歌曲 */
+
+    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲 */
     const MENU = Object.freeze({
       commentCopyHot: "commentCopyHot",
       similarSongs: "similarSongs",
+      similarRoam: "similarRoam",
+      blockTrack: "blockTrack",
     });
-    
+
     module.exports = {
       PLUGIN_ID,
       PLUGIN_VERSION,
@@ -704,6 +706,31 @@
           const songs = await collectSimilarSongs(seedId);
           const tracks = songs.map(mapSongToTrack);
           if (!tracks.length) return { toast: "没找到相似歌曲" };
+    
+          // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+          let existingIds = null;
+          try {
+            if (splayer.player && typeof splayer.player.getQueue === "function") {
+              const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+              const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+              existingIds = queueTracks.map(function (item) {
+                return item && item.id != null ? String(item.id) : "";
+              });
+            }
+          } catch (error) {
+            existingIds = null;
+          }
+    
+          if (existingIds) {
+            const fresh = tracks.filter(function (item) {
+              return existingIds.indexOf(String(item.id)) === -1;
+            });
+            if (!fresh.length) return { toast: "相似歌曲已在队列" };
+            await splayer.player.addToQueue(fresh, "next");
+            return { toast: "已加入 " + fresh.length + " 首相似歌曲" };
+          }
+    
+          // 查队列失败：回退到宿主返回的提交数
           const result = await splayer.player.addToQueue(tracks, "next");
           const count = result && typeof result.count === "number" ? result.count : 0;
           if (count > 0) return { toast: "已加入 " + count + " 首相似歌曲" };
@@ -743,6 +770,470 @@
       SIMI_URL,
       SUPPORTED_SOURCES,
       MAX_TRACKS,
+    };
+
+  });
+  // ---- features/blacklist.js ----
+  __define("features/blacklist.js", function (module, exports, __load) {
+    "use strict";
+
+    /**
+     * 屏蔽歌曲：宿主没有普通歌曲的黑名单 /「不感兴趣」能力（只有私人 FM 的 dislikeFmTrack）。
+     * 本模块提供菜单切换式屏蔽，持久化在插件本地 storage（key: "blocked"），
+     * 并在切歌时自动跳过当前会话首次遇到的屏蔽曲（同一首只自动跳一次，连续跳 3 次后停手）。
+     *
+     * 用到的宿主方法：storage(1, 无权限)、register.menus(2, ui)、on("menuClick")(2, ui)、
+     * player.on("trackChange")(2)、player.getNowPlaying / player.next(control)、notify(4, ui)。
+     */
+    const { MENU } = __load("../core/constants");
+
+    const BLOCKED_KEY = "blocked";
+    const SUPPORTED_SOURCES = ["netease", "qqmusic", "kugou"];
+    const MAX_CONSECUTIVE_SKIPS = 3;
+
+    /** 屏蔽键：`${source}:${id}`；无效曲目返回空串 */
+    function trackKey(track) {
+      if (!track || track.source == null || track.id == null) return "";
+      const source = String(track.source);
+      const id = String(track.id);
+      if (!source || !id) return "";
+      return source + ":" + id;
+    }
+
+    function createBlacklist(ctx) {
+      const splayer = ctx.splayer;
+      const blocked = new Set();
+      const sessionSkipped = new Set();
+      let skipCount = 0;
+      let ready = false;
+
+      const loadPromise = load();
+
+      function load() {
+        return Promise.resolve()
+          .then(function () {
+            if (!splayer.storage || typeof splayer.storage.get !== "function") return null;
+            return splayer.storage.get(BLOCKED_KEY);
+          })
+          .then(function (list) {
+            if (!Array.isArray(list)) return;
+            list.forEach(function (key) {
+              if (typeof key === "string" && key) blocked.add(key);
+            });
+          })
+          .catch(function (error) {
+            try {
+              splayer.log.warn("[toolkit] blacklist: load failed", error);
+            } catch (_) {
+              /* 忽略日志失败 */
+            }
+          })
+          .then(function () {
+            ready = true;
+          });
+      }
+
+      function readyPromise() {
+        return loadPromise;
+      }
+
+      function isReady() {
+        return ready;
+      }
+
+      function menus() {
+        return [{
+          id: MENU.blockTrack,
+          label: "屏蔽这首歌",
+          sources: SUPPORTED_SOURCES.slice(),
+        }];
+      }
+
+      function isBlocked(track) {
+        const key = trackKey(track);
+        return !!key && blocked.has(key);
+      }
+
+      function blockedKeys() {
+        return Array.from(blocked);
+      }
+
+      async function persist() {
+        try {
+          if (splayer.storage && typeof splayer.storage.set === "function") {
+            await splayer.storage.set(BLOCKED_KEY, blockedKeys());
+          }
+        } catch (error) {
+          try {
+            splayer.log.warn("[toolkit] blacklist: save failed", error);
+          } catch (_) {
+            /* 忽略日志失败 */
+          }
+        }
+      }
+
+      function notify(message) {
+        try {
+          if (typeof splayer.notify !== "function") return;
+          const result = splayer.notify(message);
+          if (result && typeof result.catch === "function") {
+            result.catch(function () {});
+          }
+        } catch (_) {
+          /* 通知失败不影响播放控制 */
+        }
+      }
+
+      async function onMenuClick(menuId, track) {
+        if (menuId !== MENU.blockTrack) return null;
+        const key = trackKey(track);
+        if (!key || SUPPORTED_SOURCES.indexOf(String(track.source)) === -1) {
+          return { toast: "这首歌不支持" };
+        }
+        await loadPromise;
+
+        if (blocked.has(key)) {
+          blocked.delete(key);
+          await persist();
+          return { toast: "已取消屏蔽" };
+        }
+
+        blocked.add(key);
+        await persist();
+
+        // 刚屏蔽的正是当前播放曲目 → 立即跳过（只跳一次，后续手动播放尊重用户）
+        let currentKey = "";
+        try {
+          if (splayer.player && typeof splayer.player.getNowPlaying === "function") {
+            const now = await splayer.player.getNowPlaying();
+            currentKey = trackKey(now && now.track);
+          }
+        } catch (error) {
+          try {
+            splayer.log.warn("[toolkit] blacklist: getNowPlaying failed", error);
+          } catch (_) {
+            /* 忽略日志失败 */
+          }
+        }
+        if (currentKey && currentKey === key) {
+          try {
+            splayer.player.next();
+          } catch (error) {
+            try {
+              splayer.log.warn("[toolkit] blacklist: next failed", error);
+            } catch (_) {
+              /* 忽略日志失败 */
+            }
+          }
+          return { toast: "已跳过不喜欢的歌" };
+        }
+        return { toast: "已屏蔽这首歌" };
+      }
+
+      /**
+       * 切歌时调用（由 index.js 统一转发，模块内部不订阅 player.on）。
+       * 返回 { skipped } 供漫游判断本次是否已被跳过。
+       */
+      function onTrackChange(track) {
+        const key = trackKey(track);
+        if (!key || !blocked.has(key)) {
+          skipCount = 0;
+          return { skipped: false };
+        }
+        if (sessionSkipped.has(key)) return { skipped: false };
+        if (skipCount >= MAX_CONSECUTIVE_SKIPS) return { skipped: false };
+
+        skipCount += 1;
+        sessionSkipped.add(key);
+        try {
+          splayer.player.next();
+        } catch (error) {
+          try {
+            splayer.log.warn("[toolkit] blacklist: next failed", error);
+          } catch (_) {
+            /* 忽略日志失败 */
+          }
+        }
+        notify("已跳过不喜欢的歌");
+        return { skipped: true };
+      }
+
+      return {
+        menus: menus,
+        onMenuClick: onMenuClick,
+        onTrackChange: onTrackChange,
+        isBlocked: isBlocked,
+        blockedKeys: blockedKeys,
+        trackKey: trackKey,
+        ready: readyPromise,
+        isReady: isReady,
+        BLOCKED_KEY: BLOCKED_KEY,
+        SUPPORTED_SOURCES: SUPPORTED_SOURCES,
+        MAX_CONSECUTIVE_SKIPS: MAX_CONSECUTIVE_SKIPS,
+      };
+    }
+
+    module.exports = {
+      createBlacklist,
+      trackKey,
+      BLOCKED_KEY,
+      SUPPORTED_SOURCES,
+      MAX_CONSECUTIVE_SKIPS,
+    };
+
+  });
+  // ---- features/similar-roam.js ----
+  __define("features/similar-roam.js", function (module, exports, __load) {
+    "use strict";
+    
+    /**
+     * 相似漫游：宿主没有「漫游 / 相似歌曲连续播放」入口（issue #533）。
+     * 菜单里提供一个开关（持久化在插件本地 storage，key: "roamEnabled"）；
+     * 开启后，每次切歌检查当前播放队列：当前曲之后的剩余曲目少于 5 首时，
+     * 取当前曲的最多 20 首相似歌曲（过滤已屏蔽与队列已有）追加到队列末尾。
+     * 后台行为失败只按 60 秒节流写一次日志告警，不弹 toast、不抛异常。
+     *
+     * 用到的宿主方法：storage(1, 无权限)、register.menus(2, ui)、on("menuClick")(2, ui)、
+     * player.on("trackChange")(2)、player.getQueue(5, control)、player.addToQueue(4, control)。
+     */
+    const { MENU } = __load("../core/constants");
+    const { mapSongToTrack } = __load("./similar-songs");
+    
+    const ROAM_KEY = "roamEnabled";
+    const SUPPORTED_SOURCES = ["netease", "qqmusic", "kugou"];
+    const MIN_REMAINING = 5;
+    const MAX_ADD = 20;
+    const WARN_THROTTLE_MS = 60000;
+    
+    function createSimilarRoam(ctx, deps) {
+      const splayer = ctx.splayer;
+      const similar = deps && deps.similar;
+      const blacklist = deps && deps.blacklist;
+      const clock = typeof ctx.now === "function"
+        ? ctx.now
+        : (ctx.clock && typeof ctx.clock.now === "function"
+          ? function () { return ctx.clock.now(); }
+          : (typeof Date.now === "function" ? function () { return Date.now(); } : function () { return 0; }));
+    
+      let enabled = false;
+      let inFlight = false;
+      let ready = false;
+      let loadPromise = null;
+      let lastWarnAt = null;
+    
+      function now() {
+        try {
+          const value = Number(clock());
+          return Number.isFinite(value) ? value : 0;
+        } catch (_) {
+          return 0;
+        }
+      }
+    
+      /** 后台失败日志：同一类告警 60 秒内至多写一次，调用方静默 */
+      function warnThrottled(message, error) {
+        const current = now();
+        if (lastWarnAt !== null && current - lastWarnAt < WARN_THROTTLE_MS) return;
+        lastWarnAt = current;
+        try {
+          splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+    
+      function isEnabled() {
+        return enabled;
+      }
+    
+      function menus() {
+        return [{
+          id: MENU.similarRoam,
+          label: enabled ? "关闭相似漫游" : "开启相似漫游",
+          sources: SUPPORTED_SOURCES.slice(),
+        }];
+      }
+    
+      function requestReRegister() {
+        try {
+          if (deps && typeof deps.reRegister === "function") return deps.reRegister();
+          if (typeof ctx.reRegister === "function") return ctx.reRegister();
+        } catch (error) {
+          warnThrottled("[toolkit] similar roam: re-register failed", error);
+        }
+        return null;
+      }
+    
+      function loadEnabled() {
+        return Promise.resolve()
+          .then(function () {
+            if (!splayer.storage || typeof splayer.storage.get !== "function") return null;
+            return splayer.storage.get(ROAM_KEY);
+          })
+          .then(function (value) {
+            const stored = value === true;
+            if (stored !== enabled) {
+              enabled = stored;
+              requestReRegister();
+            }
+          })
+          .catch(function (error) {
+            warnThrottled("[toolkit] similar roam: load failed", error);
+          })
+          .then(function () {
+            ready = true;
+          });
+      }
+    
+      /** 启动时异步读一次开关；与默认值（关）不同才重新注册刷新菜单文案 */
+      function start() {
+        if (!loadPromise) loadPromise = loadEnabled();
+        return loadPromise;
+      }
+    
+      function readyPromise() {
+        return loadPromise || Promise.resolve();
+      }
+    
+      function isReady() {
+        return ready;
+      }
+    
+      async function onMenuClick(menuId, track) {
+        if (menuId !== MENU.similarRoam) return null;
+        await start();
+        enabled = !enabled;
+        try {
+          if (splayer.storage && typeof splayer.storage.set === "function") {
+            await splayer.storage.set(ROAM_KEY, enabled);
+          }
+        } catch (error) {
+          warnThrottled("[toolkit] similar roam: save failed", error);
+        }
+        requestReRegister();
+        if (enabled) return { toast: "开启相似漫游" };
+        return { toast: "关闭相似漫游" };
+      }
+    
+      function isBlockedTrack(track) {
+        if (!blacklist || typeof blacklist.isBlocked !== "function") return false;
+        try {
+          return blacklist.isBlocked(track) === true;
+        } catch (_) {
+          return false;
+        }
+      }
+    
+      /**
+       * 切歌时调用（由 index.js 统一转发，模块内部不订阅 player.on）。
+       * blacklistResult 可选：index.js 已先调用 blacklist.onTrackChange 并传入结果；
+       * 直接调用模块方法时若未传，则自行调用 blacklist.onTrackChange 判断是否本次已跳过。
+       */
+      async function onTrackChange(track, blacklistResult) {
+        if (!ready) {
+          try {
+            await start();
+          } catch (_) {
+            /* loadEnabled 已处理异常 */
+          }
+        }
+        if (!enabled || inFlight) return { queued: 0, skipped: false };
+        if (!track || SUPPORTED_SOURCES.indexOf(track.source) === -1) {
+          return { queued: 0, skipped: false };
+        }
+    
+        let skipped = false;
+        if (blacklistResult && typeof blacklistResult.skipped === "boolean") {
+          skipped = blacklistResult.skipped;
+        } else if (blacklist && typeof blacklist.onTrackChange === "function") {
+          try {
+            const result = blacklist.onTrackChange(track);
+            skipped = !!(result && result.skipped);
+          } catch (error) {
+            warnThrottled("[toolkit] similar roam: blacklist failed", error);
+          }
+        }
+        if (skipped) return { queued: 0, skipped: true };
+        if (inFlight) return { queued: 0, skipped: false };
+    
+        inFlight = true;
+        try {
+          let queue;
+          try {
+            queue = await splayer.player.getQueue({ limit: 1 });
+          } catch (error) {
+            warnThrottled("[toolkit] similar roam: getQueue failed", error);
+            return { queued: 0, skipped: false };
+          }
+          const total = Number(queue && queue.total);
+          const rawIndex = queue && queue.currentIndex;
+          const currentIndex = typeof rawIndex === "number" && Number.isFinite(rawIndex) ? rawIndex : -1;
+          const remaining = (Number.isFinite(total) ? total : 0) - currentIndex - 1;
+          if (!(remaining < MIN_REMAINING)) return { queued: 0, skipped: false };
+    
+          if (!similar || typeof similar.resolveSeedId !== "function" || typeof similar.collectSimilarSongs !== "function") {
+            return { queued: 0, skipped: false };
+          }
+          const seedId = await similar.resolveSeedId(track);
+          if (!seedId) return { queued: 0, skipped: false };
+          const songs = await similar.collectSimilarSongs(seedId);
+          const raw = Array.isArray(songs) ? songs : [];
+          const mapper = typeof similar.mapSongToTrack === "function" ? similar.mapSongToTrack : mapSongToTrack;
+          let fresh = raw.map(function (song) { return mapper(song); }).filter(function (item) {
+            return !!item && item.id != null;
+          });
+          fresh = fresh.filter(function (item) { return !isBlockedTrack(item); });
+    
+          let existingIds;
+          try {
+            const page = await splayer.player.getQueue({ limit: 100 });
+            existingIds = new Set();
+            const existingTracks = page && Array.isArray(page.tracks) ? page.tracks : [];
+            existingTracks.forEach(function (item) {
+              if (item && item.id != null) existingIds.add(String(item.id));
+            });
+          } catch (error) {
+            warnThrottled("[toolkit] similar roam: getQueue failed", error);
+            return { queued: 0, skipped: false };
+          }
+    
+          fresh = fresh.filter(function (item) { return !existingIds.has(String(item.id)); });
+          fresh = fresh.slice(0, MAX_ADD);
+          if (!fresh.length) return { queued: 0, skipped: false };
+    
+          await splayer.player.addToQueue(fresh, "end");
+          return { queued: fresh.length, skipped: false };
+        } catch (error) {
+          warnThrottled("[toolkit] similar roam: refill failed", error);
+          return { queued: 0, skipped: false };
+        } finally {
+          inFlight = false;
+        }
+      }
+    
+      return {
+        menus: menus,
+        onMenuClick: onMenuClick,
+        onTrackChange: onTrackChange,
+        start: start,
+        ready: readyPromise,
+        isReady: isReady,
+        isEnabled: isEnabled,
+        ROAM_KEY: ROAM_KEY,
+        SUPPORTED_SOURCES: SUPPORTED_SOURCES,
+        MIN_REMAINING: MIN_REMAINING,
+        MAX_ADD: MAX_ADD,
+        WARN_THROTTLE_MS: WARN_THROTTLE_MS,
+      };
+    }
+    
+    module.exports = {
+      createSimilarRoam,
+      ROAM_KEY,
+      SUPPORTED_SOURCES,
+      MIN_REMAINING,
+      MAX_ADD,
+      WARN_THROTTLE_MS,
     };
 
   });
@@ -1957,8 +2448,8 @@
     
     /**
      * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
-     * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、评论全屏）。
-     * 本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+     * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
+     * 屏蔽歌曲、评论全屏）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
      */
     const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = __load("./core/constants");
     const { createVolumeLimiter } = __load("./features/volume-limiter");
@@ -1967,6 +2458,8 @@
     const { createCoverFallback } = __load("./features/cover-fallback");
     const { createCommentFullscreen } = __load("./features/comment-fullscreen");
     const { createSimilarSongs } = __load("./features/similar-songs");
+    const { createBlacklist } = __load("./features/blacklist");
+    const { createSimilarRoam } = __load("./features/similar-roam");
     
     /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
     function buildSettings() {
@@ -2032,6 +2525,10 @@
     function createToolkit(ctx) {
       const splayer = ctx.splayer;
       const context = { splayer: splayer };
+      if (typeof ctx.now === "function") context.now = ctx.now;
+      else if (ctx.clock && typeof ctx.clock.now === "function") {
+        context.now = function () { return ctx.clock.now(); };
+      }
     
       const limiter = createVolumeLimiter(context);
       const comments = createCommentTools(context);
@@ -2042,9 +2539,15 @@
         transport: ctx.commentFullscreenTransport,
       });
     
-      /** 汇总菜单：复制热门评论 + 相似歌曲 */
+      const blacklist = createBlacklist(context);
+      let roam = null;
+    
+      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游（共 4 项） */
       function buildMenus() {
-        return comments.menus().concat(similar.menus());
+        return comments.menus()
+          .concat(similar.menus())
+          .concat(blacklist.menus())
+          .concat(roam.menus());
       }
     
       /** 汇总元数据扩展源 */
@@ -2052,13 +2555,31 @@
         return Object.assign({}, lyric.sources(), cover.sources());
       }
     
+      /** 统一注册 / 重新注册：二次 register 会把最新 menus 推给宿主，用于刷新漫游菜单文案 */
+      function registerAll() {
+        splayer.register({
+          sources: buildSources(),
+          events: ["trackChange", "playStateChange"],
+          controls: true,
+          settings: buildSettings(),
+          menus: buildMenus(),
+        });
+      }
+    
+      context.reRegister = registerAll;
+      roam = createSimilarRoam(context, { similar: similar, blacklist: blacklist });
+    
       async function onMenuClick(req) {
         const menuId = req && req.menuId;
         const track = (req && req.track) || null;
         const res = await comments.onMenuClick(menuId, track);
         if (res) return res;
         const similarRes = await similar.onMenuClick(menuId, track);
-        return similarRes || {};
+        if (similarRes) return similarRes;
+        const blacklistRes = await blacklist.onMenuClick(menuId, track);
+        if (blacklistRes) return blacklistRes;
+        const roamRes = await roam.onMenuClick(menuId, track);
+        return roamRes || {};
       }
     
       function onSettingChange(key, value) {
@@ -2078,21 +2599,36 @@
       }
     
       function start() {
-        splayer.register({
-          sources: buildSources(),
-          events: ["trackChange", "playStateChange"],
-          controls: true,
-          settings: buildSettings(),
-          menus: buildMenus(),
-        });
+        registerAll();
         Object.keys(SETTING).forEach(function (name) {
           splayer.onSettingChange(SETTING[name], function (value) {
             onSettingChange(SETTING[name], value);
           });
         });
     
+        roam.start();
+    
+        // 唯一 trackChange 订阅点：先限流，再屏蔽（跳过的曲目不再触发漫游补队），再漫游
         splayer.player.on("trackChange", function (data) {
           limiter.onTrackChange(data);
+          const track = data && data.track;
+          function dispatch() {
+            const blocked = blacklist.onTrackChange(track);
+            if (blocked && blocked.skipped) return null;
+            return roam.onTrackChange(track, blocked);
+          }
+          if (blacklist.isReady() && roam.isReady()) {
+            const result = dispatch();
+            if (result && typeof result.catch === "function") {
+              result.catch(function (error) {
+                try { splayer.log.warn("[toolkit] trackChange handler failed", error); } catch (_) {}
+              });
+            }
+            return;
+          }
+          Promise.all([blacklist.ready(), roam.ready()]).then(dispatch).catch(function (error) {
+            try { splayer.log.warn("[toolkit] trackChange handler failed", error); } catch (_) {}
+          });
         });
         splayer.player.on("playStateChange", function (data) {
           limiter.onPlayStateChange(data);
@@ -2119,11 +2655,14 @@
         buildMenus,
         buildSources,
         buildSettings,
+        reRegister: registerAll,
         limiter: limiter,
         comments: comments,
         lyric: lyric,
         cover: cover,
         similar: similar,
+        blacklist: blacklist,
+        roam: roam,
         fullscreen: fullscreen,
       };
     }

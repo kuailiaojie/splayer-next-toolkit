@@ -1,4 +1,4 @@
-# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v1.3.0 修订版）
+# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v1.4.0 修订版）
 
 > 本文取代 v1.1.0 的旧版差距分析。v1.1.0 把「定时关闭、播放历史、音量渐入、复制歌词、复制歌名/ID/链接」等当成 Next 缺失，实际 Next 1.2.1 已经内置，属于误判；v1.2.0 起这些功能全部从插件移除，只保留 Next 确实没有的能力。
 
@@ -23,7 +23,7 @@
 | 6 | 歌曲百科 | `/song/wiki` 页：百科简介、收听数据、乐谱、相似歌 + `/song/wiki/summary` 等 | 宿主仅有一个未使用的原始模块 `song_wiki_info`，`src/` 零引用，无页面/弹窗 | 无详情页/富文本渲染 UI；`copyText` 复制一段简介无法还原百科页，只能算残缺；浏览器打开原网页为近似 | **做不了**（最多浏览器打开） |
 | 7 | 手机验证码登录 | 登录框「验证码登录」tab：手机号、发送验证码、校验、登录 | 只有扫码登录（含自动获取/二维码）与手动 Cookie 登录；无手机验证码入口 | 公开 API 无登录表单/按钮扩展点，也不能写入宿主登录态（`setCookie` 不对插件开放）；最多浏览器打开平台网页登录 | **做不了**（最多浏览器打开） |
 
-> 补充（v1.3.0）：旧版的「相似歌曲」区块与「私人漫游」在 Next 1.2.1 没有对应入口（issue #533，仍 open），不属于上表 7 项可由页面缺失直接判定的缺口；插件以「相似歌曲入队」近似实现——点击歌曲菜单把最多 20 首相似歌曲插到当前曲之后，不新增漫游页面。
+> 补充（v1.3.0 → v1.4.0）：旧版的「相似歌曲」区块与「私人漫游」在 Next 1.2.1 没有对应入口（issue #533，仍 open），不属于上表 7 项可由页面缺失直接判定的缺口；v1.3.0 以「相似歌曲入队」近似实现（点击歌曲菜单把最多 20 首相似歌曲插到当前曲之后，不新增漫游页面），v1.4.0 进一步提供「相似漫游」菜单开关（切歌队列不足时自动补队）与「屏蔽歌曲」（Next 无普通歌曲黑名单）。
 
 ### 逐项证据
 
@@ -169,17 +169,27 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 - **不碰的东西**：不修改 Matugen 等宿主外部配置，不读写宿主配置文件，不改写其他 SDialog/其他窗口，不发起额外网络请求；只在主窗口渲染进程内注入一个 `<style>` + 弹窗/遮罩标记属性 + 自定义 class + 一个 observer。
 - **清理验证**：本地 Node v26 用「子进程调用 `_debugProcess(parentPid)` → 主进程执行桥接 → 自动 `_debugEnd` → 9229 关闭」验证过完整链路；同时确认 `_debugEnd()` 只关闭调用者自己的 inspector，所以关闭必须由主进程桥接内的 `process._debugEnd()` 完成，插件侧调用无效，仅作兜底。
 
-## 四、v1.3.0 插件保留功能与 Next 的关系
+## 四、v1.4.0 插件保留功能与 Next 的关系
 
 | 插件功能 | 是否 Next 已有 | 说明 |
 |----------|----------------|------|
 | 评论全屏（设置，默认开） | 无（Next 只有固定大小弹窗） | 本文缺口 #1，通过内部注入实现 |
 | 复制热门评论（歌曲菜单项之一） | 无（Next 评论弹窗只能浏览/翻页，没有一键复制热门评论） | 使用宿主 `api.call` 读取 `comment_hot`/`comment`/酷狗评论，格式化后返回 `copyText` + `toast` |
 | 相似歌曲（歌曲菜单项之一，默认显示） | 无（Next 无相似歌曲 / 私人漫游入口，issue #533） | 点击后请求网易云相似歌曲推荐并映射为宿主 Track，通过 `player.addToQueue(tracks, "next")` 插到当前曲之后，去重后最多 20 首；QQ / 酷狗曲目先用宿主 `music.searchOnline` 匹配网易云种子 |
+| 相似漫游（歌曲菜单开关之一，默认关闭） | 无（Next 无漫游 / 相似歌曲连续播放入口，issue #533 仍 open） | 菜单点击切换开关并持久化到插件本地 `storage`（`roamEnabled`），二次 `register` 刷新菜单 label；切歌时用 `player.getQueue({ limit: 1 })` 查队列，当前曲之后剩余 < 5 首才补队：请求相似歌曲、剔除屏蔽名单与队列已有曲目、最多 20 首，通过 `player.addToQueue(fresh, "end")` 追加到队列末尾；后台失败静默，只按 60 秒节流写一次 `log.warn`，不 toast |
+| 屏蔽歌曲（歌曲菜单项之一，默认显示） | 无（Next 没有普通歌曲屏蔽 / 黑名单能力，全仓只有私人 FM 的 `dislikeFmTrack`，`src/core/player/index.ts:1051`） | 菜单点击切换本地屏蔽名单（`storage` key `blocked`，`${source}:${id}`）；未屏蔽 → 加入并提示「已屏蔽这首歌」，已屏蔽 → 移除并提示「已取消屏蔽」；若当前正在播放刚屏蔽的曲目则 `player.next()` + 提示「已跳过不喜欢的歌」；`trackChange` 时自动跳过屏蔽曲（本会话同一首只跳一次，连续自动跳过 3 次后停手） |
 | 歌词补全（设置，默认开） | 无（Next 只有内置来源，缺失时不联网补全） | 注册 `musicSearch/musicLyric` 源，仅在内置来源未命中时兜底（LRCLIB，优先同步歌词） |
 | 封面补全（设置，默认开） | 无（Next 无封面时不会自动匹配） | 注册 `musicSearch/musicPic` 源（iTunes Search，主区服 + 台湾/美国回退，600x600） |
 | 音量上限 / 限制最大音量（设置，默认关） | 无（Next 无全局音量上限与夜间上限） | 通过 `player.getStatus/setVolume` 在切歌/继续播放/设置变化时压回上限；夜间时段上限减半 |
 | 夜间降低音量上限 / 夜间时段（2 个设置） | 无 | 同属音量限制 |
 | 评论全屏设置项 | 无 | 见上 |
 
-插件 v1.3.0 共 7 个设置项、2 个歌曲菜单项（复制热门评论、相似歌曲）、2 个元数据源（歌词、封面）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限，`network` 已覆盖 `request` 与 `music.searchOnline`，`control` 覆盖 `player.addToQueue`），与公开 API 实际调用一致（无 `library`）。
+插件 v1.4.0 共 7 个设置项（未新增）、4 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游）、2 个元数据源（歌词、封面）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离），不新增设置项。
+
+### v1.4.0 风险与已知限制
+
+- **队列 >100 首时数量修正不精确**：宿主 `player.getQueue` 单次最多返回 100 首，相似歌曲入队前只查前 100 首按 id 去重；更长的队列可能漏判已存在曲目，`已加入 N 首相似歌曲` 的 N 可能略大于实际插入数，靠宿主渲染端 `insertManyToQueue` 按 id 去重兜底（不会重复播放）。
+- **屏蔽曲手动播放只自动跳一次**：同一首屏蔽曲在当前会话内 `sessionSkipped` 只记录一次；用户手动重新播放已屏蔽曲时，第二次起不再自动跳过（尊重用户手动播放）。
+- **连续自动跳过 3 次后停手**：连续自动跳过 3 次后本会话不再自动跳过屏蔽曲（防队列全是屏蔽曲死循环），用户可手动换曲；遇到未屏蔽曲后计数重置。
+- **二次 `register` 刷新菜单 label 依赖宿主语义**：相似漫游开关通过再次调用 `splayer.register` 整体替换 `menus` 来刷新 label，依赖宿主 `onRegistered` 的替换/合并行为（`electron/main/plugins/registry.ts:705-712`）；Next 升级若改变注册合并逻辑，label 可能不即时刷新，但点击切换、本地持久化与 toast 仍可用。
+- **真机未逐项点验**：v1.4.0 三个新能力由假宿主单元测试与宿主模拟器覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。

@@ -166,6 +166,8 @@ test("相似歌曲：菜单项与支持来源", () => {
   assert.deepEqual(tk.buildMenus(), [
     { id: MENU.commentCopyHot, label: "复制热门评论" },
     { id: MENU.similarSongs, label: "相似歌曲", sources: ["netease", "qqmusic", "kugou"] },
+    { id: MENU.blockTrack, label: "屏蔽这首歌", sources: ["netease", "qqmusic", "kugou"] },
+    { id: MENU.similarRoam, label: "开启相似漫游", sources: ["netease", "qqmusic", "kugou"] },
   ]);
 });
 
@@ -324,9 +326,10 @@ test("相似歌曲：空结果 / 请求失败 / 接口异常 / 入队为 0 / 不
     assert.equal(host._test.log.warn.length, 1);
   }
 
-  // addToQueue 返回 0（都已在队列）
+  // getQueue 失败时回退到宿主提交数；addToQueue 提交数为 0 → 已在队列
   {
     const { host } = boot();
+    host._test.setGetQueueResult(new Error("queue unavailable"));
     host._test.setAddToQueueResult({ count: 0 });
     host._test.responses.push(simiResponse([song(1), song(2), song(3), song(4), song(5)]));
     host._test.responses.push(simiResponse([]));
@@ -336,6 +339,7 @@ test("相似歌曲：空结果 / 请求失败 / 接口异常 / 入队为 0 / 不
     const res = await host._test.clickMenu(MENU.similarSongs, makeTrack({ id: "9999" }));
     assert.deepEqual(res, { toast: "相似歌曲已在队列" });
     assert.equal(host._test.calls.addToQueue.length, 1);
+    assert.equal(host._test.calls.addToQueue[0].tracks.length, 5);
     assert.equal(host._test.log.warn.length, 0);
   }
 
@@ -349,4 +353,69 @@ test("相似歌曲：空结果 / 请求失败 / 接口异常 / 入队为 0 / 不
     assert.deepEqual(await host._test.clickMenu("nope", makeTrack()), {});
     assert.equal(await tk.similar.onMenuClick("nope", makeTrack()), null);
   }
+});
+
+test("相似歌曲：先查队列去重，toast 使用实际新增数量且跳过队列已有 id", async () => {
+  const { host } = boot();
+  const songs = [];
+  for (let i = 1001; i <= 1020; i++) songs.push(song(i));
+  host._test.responses.push(simiResponse(songs));
+  host._test.setGetQueueResult({
+    tracks: [makeTrack({ id: "1001" }), makeTrack({ id: "1002" })],
+    total: 22,
+    currentIndex: 0,
+    offset: 0,
+  });
+
+  const res = await host._test.clickMenu(MENU.similarSongs, makeTrack({ id: "9999" }));
+  assert.deepEqual(res, { toast: "已加入 18 首相似歌曲" });
+  assert.equal(host._test.calls.request.length, 1);
+  assert.equal(host._test.calls.getQueue.length, 1);
+  assert.deepEqual(host._test.calls.getQueue[0], { limit: 100, offset: 0 });
+  assert.equal(host._test.calls.addToQueue.length, 1);
+  assert.equal(host._test.calls.addToQueue[0].position, "next");
+  const ids = host._test.calls.addToQueue[0].tracks.map((t) => t.id);
+  assert.equal(ids.length, 18);
+  assert.equal(ids.includes("1001"), false);
+  assert.equal(ids.includes("1002"), false);
+  assert.equal(ids.includes("1003"), true);
+  assert.equal(ids.includes("1020"), true);
+  assert.equal(host._test.log.warn.length, 0);
+});
+
+test("相似歌曲：全部已在队列时提示已在队列且不再调用 addToQueue", async () => {
+  const { host } = boot();
+  const songs = [];
+  for (let i = 2001; i <= 2020; i++) songs.push(song(i));
+  host._test.responses.push(simiResponse(songs));
+  host._test.setGetQueueResult({
+    tracks: songs.map((s) => makeTrack({ id: String(s.id) })),
+    total: 20,
+    currentIndex: 0,
+    offset: 0,
+  });
+
+  const res = await host._test.clickMenu(MENU.similarSongs, makeTrack({ id: "9999" }));
+  assert.deepEqual(res, { toast: "相似歌曲已在队列" });
+  assert.equal(host._test.calls.request.length, 1);
+  assert.equal(host._test.calls.getQueue.length, 1);
+  assert.equal(host._test.calls.addToQueue.length, 0);
+  assert.equal(host._test.log.warn.length, 0);
+});
+
+test("相似歌曲：getQueue 抛错时回退到提交数提示", async () => {
+  const { host } = boot();
+  const songs = [];
+  for (let i = 3001; i <= 3020; i++) songs.push(song(i));
+  host._test.responses.push(simiResponse(songs));
+  host._test.setGetQueueResult(new Error("queue timeout"));
+  host._test.setAddToQueueResult({ count: 7 });
+
+  const res = await host._test.clickMenu(MENU.similarSongs, makeTrack({ id: "9999" }));
+  assert.deepEqual(res, { toast: "已加入 7 首相似歌曲" });
+  assert.equal(host._test.calls.getQueue.length, 1);
+  assert.equal(host._test.calls.addToQueue.length, 1);
+  assert.equal(host._test.calls.addToQueue[0].position, "next");
+  assert.equal(host._test.calls.addToQueue[0].tracks.length, 20);
+  assert.equal(host._test.log.warn.length, 0);
 });

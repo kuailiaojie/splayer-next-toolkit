@@ -3,11 +3,12 @@
 /**
  * 假宿主：按官方文档描述的 splayer 接口实现最小可测版本。
  * - settings：getSetting / onSettingChange / register.settings 的默认值
- * - storage：内存 Map
+ * - storage：内存 Map（get/set/remove/keys，可预置）
  * - events：register.events + player.on 派发
  * - actions：on("menuClick" | "musicSearch" | ...)
  * - request：可编程的应答队列
- * - player 控制：记录 setVolume / pause 调用
+ * - player 控制：记录 setVolume / pause / next 调用；getQueue / getNowPlaying 可编程
+ * - register：记录每次调用的 menus 快照（用于断言动态 label 更新）
  */
 function createFakeHost(options) {
   const opts = options || {};
@@ -23,7 +24,23 @@ function createFakeHost(options) {
   const searchOnlineResponses = [];
   let searchOnlineHandler = null;
   let addToQueueResult = undefined;
+  let getQueueResult = undefined;
+  let getNowPlayingResult = undefined;
   const log = { debug: [], info: [], warn: [], error: [] };
+
+  function cloneStorageValue(value) {
+    if (value === undefined) return undefined;
+    try { return JSON.parse(JSON.stringify(value)); } catch (_) { return value; }
+  }
+
+  function snapshotMenus(menus) {
+    if (!Array.isArray(menus)) return menus;
+    return menus.map(function (item) {
+      const copy = Object.assign({}, item);
+      if (Array.isArray(item && item.sources)) copy.sources = item.sources.slice();
+      return copy;
+    });
+  }
   const responses = [];
   let status = Object.assign(
     { state: "playing", positionMs: 0, durationMs: 240000, volume: 1, isFinished: false, currentIndex: 0, repeat: "list", shuffle: "off" },
@@ -46,14 +63,25 @@ function createFakeHost(options) {
       settingHandlers.get(key).push(handler);
     },
     register(args) {
-      registrations.push(args);
+      const snapshot = Object.assign({}, args || {});
+      if (args && Array.isArray(args.menus)) snapshot.menus = snapshotMenus(args.menus);
+      if (args && Array.isArray(args.settings)) snapshot.settings = args.settings.map(function (item) { return Object.assign({}, item); });
+      if (args && Array.isArray(args.events)) snapshot.events = args.events.slice();
+      registrations.push(snapshot);
       if (args && Array.isArray(args.settings)) {
         args.settings.forEach(function (item) { if (!settings.has(item.key)) settings.set(item.key, item.default); });
       }
     },
     storage: {
-      async get(key) { return storage.has(key) ? JSON.parse(storage.get(key)) : null; },
-      async set(key, value) { storage.set(key, JSON.stringify(value)); },
+      async get(key) {
+        if (!storage.has(key)) return null;
+        const raw = storage.get(key);
+        if (typeof raw === "string") {
+          try { return JSON.parse(raw); } catch (_) { return raw; }
+        }
+        return cloneStorageValue(raw);
+      },
+      async set(key, value) { storage.set(key, cloneStorageValue(value)); },
       async remove(key) { storage.delete(key); },
       async keys() { return Array.from(storage.keys()); },
     },
@@ -94,7 +122,12 @@ function createFakeHost(options) {
       setVolume(v) { calls.setVolume.push(v); status.volume = v; },
       async getPosition() { return status.positionMs; },
       async getStatus() { return Object.assign({}, status); },
-      async getNowPlaying() { return { track: null, position: status.positionMs, state: status.state, playing: status.state === "playing", speed: 1, lyricOffsetMs: 0, lyricAvailable: false, lyricLineCount: 0, sendTimestamp: now }; },
+      async getNowPlaying() {
+        if (typeof getNowPlayingResult === "function") return getNowPlayingResult();
+        if (getNowPlayingResult instanceof Error) throw getNowPlayingResult;
+        if (getNowPlayingResult !== undefined) return getNowPlayingResult;
+        return { track: null, position: 0, state: "stopped", playing: false, speed: 1, lyricOffsetMs: 0, lyricAvailable: false, lyricLineCount: 0, sendTimestamp: 0 };
+      },
       async stop() { status.state = "stopped"; },
       async addToQueue(tracks, position) {
         const list = Array.isArray(tracks) ? tracks : [];
@@ -104,8 +137,12 @@ function createFakeHost(options) {
         return { count: list.length };
       },
       async getQueue(options) {
-        calls.getQueue.push(Object.assign({}, options || {}));
-        return { tracks: [], total: 0, currentIndex: -1, offset: Number((options && options.offset) || 0) };
+        const opts = Object.assign({}, options || {});
+        calls.getQueue.push(Object.assign({}, opts));
+        if (typeof getQueueResult === "function") return getQueueResult(opts);
+        if (getQueueResult instanceof Error) throw getQueueResult;
+        if (getQueueResult !== undefined) return getQueueResult;
+        return { tracks: [], total: 0, currentIndex: -1, offset: Number(opts.offset || 0) };
       },
     },
     music: {
@@ -133,6 +170,9 @@ function createFakeHost(options) {
       setApiHandler(fn) { apiHandler = fn; },
       setSearchOnlineHandler(fn) { searchOnlineHandler = fn; },
       setAddToQueueResult(result) { addToQueueResult = result; },
+      setGetQueueResult(result) { getQueueResult = result; },
+      setGetNowPlayingResult(result) { getNowPlayingResult = result; },
+      setStorage(key, value) { storage.set(key, cloneStorageValue(value)); },
       get status() { return status; },
       setStatus(patch) { Object.assign(status, patch); },
       changeSetting(key, value) {

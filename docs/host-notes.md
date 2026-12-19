@@ -1,11 +1,11 @@
-# SPlayer Next 宿主能力与插件注入路径笔记（v1.3.0）
+# SPlayer Next 宿主能力与插件注入路径笔记（v1.4.0）
 
-本文记录 v1.3.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果和后续维护检查点，避免以后重复踩坑或误判。
+本文记录 v1.4.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果和后续维护检查点，避免以后重复踩坑或误判。
 
 ## 1. 分析基线
 
 - 宿主仓库：`SPlayer-Dev/SPlayer-Next`，tag `v1.2.1`（commit `3983c94`，`package.json` 版本 `1.2.1`）。
-- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v1.3.0。
+- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v1.4.0。
 - 宿主插件文档（仓库内）：`docs/plugins/api.md`、`docs/plugins/source.md`、`docs/plugins/control.md`、`docs/plugins/development.md`、`docs/plugins-usage.md`。
 
 ## 2. 插件运行环境
@@ -27,11 +27,11 @@
 
 - 权限清单：`shared/types/plugin.ts:37`：`PLUGIN_GRANTS = ["network", "control", "ui", "library", "api"]`。
 - 宿主解析脚本头部 `@grant` 时**总是先加入 `network`**（`electron/main/plugins/loader.ts:159-166` 的 `deriveGrants`），再去重合并声明的权限。也就是说即使不写 `@grant network`，插件也默认有联网权限。
-- 插件 v1.3.0 头部声明：`@grant network control ui api`（与 v1.2.1 相同，v1.3.0 未新增权限），对应实际公开 API 调用：
-  - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；也是宿主默认授予项。
+- 插件 v1.4.0 头部声明：`@grant network control ui api`（v1.4.0 未新增权限），对应实际公开 API 调用：
+  - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；相似歌曲与漫游走 `splayer.request`（网易云推荐接口）与 `music.searchOnline`；也是宿主默认授予项。
   - `api`：`splayer.api.call(...)` 读取评论。
-  - `ui`：歌曲菜单 `menus` 与菜单返回 `toast`。
-  - `control`：`player.getStatus()`、`player.setVolume()`、播放事件与 `controls: true`。
+  - `ui`：歌曲菜单 `menus`、菜单返回 `toast` 与 `splayer.notify` 提示（v1.4.0 的屏蔽自动跳过提示也走 `notify`）。
+  - `control`：`player.getStatus()`、`player.setVolume()`、`player.addToQueue()`、`player.getQueue()`、`player.getNowPlaying()`、`player.next()`、播放事件与 `controls: true`。
   - 不使用 `library`（不访问本地曲库）。
 - 注意：通过 `Buffer` 拿到真实 `process` 并打开主进程 inspector 属于**权限模型之外**的能力，`@grant` 无法声明也无法拦截；这是评论全屏方案的核心风险（详见 docs/gap-analysis.md 第三节）。
 
@@ -40,6 +40,7 @@
 - `register(args)` 语义（`docs/plugins/api.md:16-34`，实现 `host.worker.ts:216-236`）：
   - 多次调用时未传入的字段保持不变；传入的 `events`、`controls`、`settings`、`menus` **替换**对应声明；`sources` 与已有声明**合并**。
   - 注册 `settings` 时，宿主会把默认值写入插件记录的 `userSettingsCache`；`getSetting(key)` 同步读缓存（`host.worker.ts` 中 `userSettingsCache`，初始化于 `:520`）。
+- 二次 `register` 与菜单刷新（v1.4.0 相似漫游开关依赖）：`splayer.register` 支持多次调用，`onRegistered` 会整体替换 `rt.menus` 并 `setStatus`（`electron/main/plugins/registry.ts:705-712`）；渲染端 `menuContributions` 从 `status.menus` 计算（`src/stores/plugins.ts:12-26`），因此二次 `register` 可实时更新菜单 label（例如「开启相似漫游」↔「关闭相似漫游」）。若 Next 升级改变注册合并/替换语义，label 可能不即时刷新，但点击切换 + toast 仍可用。
 - 设置变更：主进程下发 `settingsUpdate` 后，宿主先更新 `userSettingsCache`，再逐一调用 `onSettingChange(key, handler)` 注册的回调，回调参数为该设置的新值（`host.worker.ts:665-680`）。本插件在 `src/index.js` 用 `Object.keys(SETTING)` 为每个设置注册回调；测试里 `fake-host._test.changeSetting` 与 `host-sim.updateSetting` 按同样语义实现。
 - 卸载/停用：
   - `disposeRecord`（`host.worker.ts:464-486`）中止在途请求、拒绝等待中的 hostCall、清理 timer/immediate、清空 handlers / playerEventHandlers / settingChangeHandlers。
@@ -162,8 +163,28 @@
 
 ### 4.2 `player.addToQueue` 去重语义
 
-- 宿主 `player.addToQueue(tracks, "next")` 最终进入主进程队列的 `insertManyToQueue`，**按 track id 去重**（已在队列中的曲目会被跳过），返回值 `{ count }` 是实际插入的曲目数，而不是传入数组长度。
-- 插件据此给提示：`count > 0` → 「已加入 N 首相似歌曲」；`count === 0` → 「相似歌曲已在队列」。传入的 Track 对齐宿主 `electron/main/services/music/onlineSearch.ts` 的 `neteaseToTrack`（`source: "netease"`、`artists[].id` / `album.id` 字符串化、`cover` 追加 `?param=300y300`、`coverOriginal` 为 `1024y1024`、`mark & (1 << 20)` 作为 `explicit`）。
+- 宿主 `player.addToQueue(tracks, position)`（API 4，`control` 权限）返回 `{ count: tracks.length }`，这是**提交的曲目数，不是去重后实际插入数**（`electron/main/plugins/host.ts:161-166`）；渲染端 `insertManyToQueue` 才按 track id 去重（已在队列中的曲目会被跳过）。
+- 因此 v1.3.0 直接使用 `result.count` 会虚报数量；v1.4.0 改为点击菜单后先调 `player.getQueue({ limit: 100, offset: 0 })` 读取队列已有 id，自行过滤出 `fresh`：`fresh.length > 0` → `addToQueue(fresh, "next")` + 「已加入 N 首相似歌曲」（N = `fresh.length`）；`fresh.length === 0` → 「相似歌曲已在队列」且不再调用 `addToQueue`；`getQueue` 抛错时回退到 `addToQueue(tracks, "next")` 并用 `result.count` 提示（提交数）。队列超过 100 首时只查前 100 首可能不精确，靠宿主去重兜底。传入的 Track 对齐宿主 `electron/main/services/music/onlineSearch.ts` 的 `neteaseToTrack`（`source: "netease"`、`artists[].id` / `album.id` 字符串化、`cover` 追加 `?param=300y300`、`coverOriginal` 为 `1024y1024`、`mark & (1 << 20)` 作为 `explicit`）。
+
+### 4.3 `player.getQueue`、`getNowPlaying` 与去重兜底（v1.4.0）
+
+- `player.getQueue(options?)`：API 5、`control` 权限；`options.offset` 默认 0，`options.limit` 取值 1–100（默认 50）；主进程调用渲染端读取队列，等待响应有 **5 秒超时**，超时或主窗口不可用会 reject Promise。返回 `{ tracks, total, currentIndex, offset }`；`tracks` 为当前页（含随机播放后的实际顺序），`currentIndex` 为当前曲在**整个队列**中的下标（无选中曲目时为 -1），`total` 为队列总长度。
+- 相似漫游用 `getQueue({ limit: 1 })` 计算 `total - currentIndex - 1 < 5`（当前曲之后剩余不足 5 首）决定是否补队；再用 `getQueue({ limit: 100 })` 取已有 id 过滤后 `addToQueue(fresh, "end")` 追加到队列末尾。两个 getQueue 任一抛错都会按 60 秒节流写一次 `log.warn` 并放弃本次补队，不弹 toast。
+- `player.getNowPlaying()`：API 4、`control` 权限，返回 `{ track, position, state, playing, speed, lyricOffsetMs, lyricAvailable, lyricLineCount, sendTimestamp }`。屏蔽歌曲菜单点击加入屏蔽后调用它判断当前曲是否正是该曲，若是则 `player.next()` + toast「已跳过不喜欢的歌」；失败或无当前曲时只保留「已屏蔽这首歌」toast。
+- `trackChange` 事件载荷 `{ track: Track | null }`；插件就绪时宿主会补发当前快照（`electron/main/plugins/playbackBridge.ts`）。v1.4.0 的屏蔽自动跳过与漫游补队都由 `src/index.js` 唯一的 `player.on("trackChange")` 订阅点统一转发（先 `blacklist.onTrackChange`，未跳过再 `roam.onTrackChange`），模块内部不再各自订阅。
+- 宿主渲染端队列 `insertManyToQueue` 按 track id 去重，这是相似歌曲只查前 100 首时的最终兜底；`addToQueue` 的 `{ count }` 仍是提交数（`host.ts:161-166`），不能当作实际插入数用。
+
+### 4.4 `splayer.storage`（v1.4.0 持久化）
+
+- API 1，**无需任何权限**；数据按插件 ID 隔离，重启保留，卸载插件时删除；`key` 为字符串，`value` 必须可 JSON 序列化；`get(key)` 在 key 不存在时返回 `null`。
+- 方法：`storage.get(key)`、`storage.set(key, value)`、`storage.remove(key)`、`storage.keys()`，全部返回 Promise。
+- v1.4.0 使用两个 key：`roamEnabled`（boolean，默认 false，相似漫游开关）与 `blocked`（string[]，元素为 `${source}:${id}`，屏蔽名单）。启动时读取 `roamEnabled`，若与默认值不同则调用二次 `register` 刷新菜单 label；`blocked` 在模块创建时异步加载，菜单点击 / 切歌前等待加载完成。注意加载是异步的：若切歌事件早于 storage 读取完成，index 的 `trackChange` 分发会先等 `blacklist.ready()` 与 `roam.ready()` 再继续。
+
+### 4.5 二次 `register` 合并语义与菜单刷新
+
+- `splayer.register(args)` 后续调用时，未传入的字段保持不变；传入的 `events`、`controls`、`settings`、`menus` 替换之前声明，`sources` 与已有声明合并（`docs/plugins/api.md` 与 `host.worker.ts:216-236`）。
+- `registry.ts:705-712` 的 `onRegistered` 会整体替换 `rt.menus` 并 `setStatus`；渲染端 `src/stores/plugins.ts:12-26` 的 `menuContributions` 从 `status.menus` 计算。因此相似漫游开关点击 / 启动读取到已开启时再次调用 `register`（带完整 sources/events/controls/settings/menus）即可刷新菜单 label。
+- 风险：该即时刷新依赖宿主「替换 menus」的合并语义；若 Next 升级改为合并菜单而不替换，label 可能不即时更新，但开关持久化、下次启动读取与点击后的 toast 仍正常。
 
 ## 5. 维护检查点（Next 升级时逐项检查）
 
@@ -176,4 +197,7 @@
 6. 检查 `host.worker.ts` 是否仍暴露 `Buffer` 且 `codeGeneration.strings: true`；若沙箱收紧，评论全屏会静默跳过（需重新评估是否保留此功能）。
 7. 检查插件卸载/停用是否新增清理钩子或渲染进程重载；若有，应在卸载时调用 `deactivate()` 并更新 README 限制说明。
 8. 确认 `@grant` 与实际公开 API 调用一致，不申请 `library`；若宿主新增专用 UI/评论全屏 API，优先迁移到公开 API 并删除注入逻辑。
-9. 检查相似歌曲接口 `music.163.com/api/discovery/simiSong` 是否仍每次返回 5 首、字段名是否变化，以及宿主队列 `insertManyToQueue` 的按 id 去重与 `{ count }` 语义是否保持；若宿主新增官方相似歌曲/漫游 API，优先迁移。
+9. 检查相似歌曲接口 `music.163.com/api/discovery/simiSong` 是否仍每次返回 5 首、字段名是否变化，以及宿主队列 `insertManyToQueue` 的按 id 去重与 `addToQueue` 返回提交数（`host.ts:161-166`）语义是否保持；若宿主新增官方相似歌曲/漫游 API，优先迁移。
+10. 检查 `player.getQueue`（API 5、`control`、5 秒超时、limit ≤ 100）与 `player.getNowPlaying` 的返回字段/超时行为是否变化；相似漫游剩余 <5 首阈值与屏蔽当前曲判断依赖它们。
+11. 检查 `storage`（API 1、无权限、按插件 ID 隔离）是否仍持久化且卸载删除，以及二次 `register` 是否仍整体替换 `menus`（`registry.ts:705-712`、`src/stores/plugins.ts:12-26`）；若注册合并语义变化，评估漫游菜单 label 的刷新方式。
+12. 检查 `trackChange` 是否仍先由 index 单一订阅点转发（先屏蔽后漫游），以及屏蔽自动跳过「会话同曲只跳一次 / 连续 3 次停手」与漫游单飞逻辑在宿主事件补发下是否符合预期。

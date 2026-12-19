@@ -234,6 +234,31 @@ function createSimilarSongs(ctx) {
       const songs = await collectSimilarSongs(seedId);
       const tracks = songs.map(mapSongToTrack);
       if (!tracks.length) return { toast: "没找到相似歌曲" };
+
+      // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+      let existingIds = null;
+      try {
+        if (splayer.player && typeof splayer.player.getQueue === "function") {
+          const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+          const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+          existingIds = queueTracks.map(function (item) {
+            return item && item.id != null ? String(item.id) : "";
+          });
+        }
+      } catch (error) {
+        existingIds = null;
+      }
+
+      if (existingIds) {
+        const fresh = tracks.filter(function (item) {
+          return existingIds.indexOf(String(item.id)) === -1;
+        });
+        if (!fresh.length) return { toast: "相似歌曲已在队列" };
+        await splayer.player.addToQueue(fresh, "next");
+        return { toast: "已加入 " + fresh.length + " 首相似歌曲" };
+      }
+
+      // 查队列失败：回退到宿主返回的提交数
       const result = await splayer.player.addToQueue(tracks, "next");
       const count = result && typeof result.count === "number" ? result.count : 0;
       if (count > 0) return { toast: "已加入 " + count + " 首相似歌曲" };
