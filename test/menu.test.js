@@ -27,18 +27,20 @@ test("core/text: 关键词拆分与归一化", () => {
   assert.ok(text.relevance("晴天 (Live)", "周杰伦", "晴天", "周杰伦", true) > text.relevance("夜曲", "周杰伦", "晴天", "周杰伦", true));
 });
 
-test("歌曲菜单：复制热门评论可一键复制，菜单共 7 项", async () => {
+test("歌曲菜单：复制热门评论可一键复制，菜单共 8 项", async () => {
   const host = createFakeHost();
   const tk = createToolkit({ splayer: host });
   tk.start();
   const t = makeTrack();
-  assert.deepEqual(tk.buildMenus().map((m) => m.label), ["复制热门评论", "相似歌曲", "屏蔽这首歌", "开启相似漫游", "复制队列歌单", "歌手热门歌曲", "电台最新节目"]);
+  assert.deepEqual(tk.buildMenus().map((m) => m.label), ["复制热门评论", "相似歌曲", "屏蔽这首歌", "开启相似漫游", "复制队列歌单", "歌手热门歌曲", "电台最新节目", "开启播完停止"]);
   assert.deepEqual(tk.buildMenus()[1], { id: MENU.similarSongs, label: "相似歌曲", sources: ["netease", "qqmusic", "kugou"] });
   assert.deepEqual(tk.buildMenus()[2], { id: MENU.blockTrack, label: "屏蔽这首歌", sources: ["netease", "qqmusic", "kugou"] });
   assert.deepEqual(tk.buildMenus()[3], { id: MENU.similarRoam, label: "开启相似漫游", sources: ["netease", "qqmusic", "kugou"] });
   assert.deepEqual(tk.buildMenus()[4], { id: MENU.copyQueue, label: "复制队列歌单" });
   assert.deepEqual(tk.buildMenus()[5], { id: MENU.artistHot, label: "歌手热门歌曲", sources: ["netease"] });
   assert.deepEqual(tk.buildMenus()[6], { id: MENU.podcastLatest, label: "电台最新节目", sources: ["plugin"] });
+  assert.deepEqual(tk.buildMenus()[7], { id: MENU.stopAfterQueue, label: "开启播完停止" });
+  assert.equal(Object.prototype.hasOwnProperty.call(tk.buildMenus()[7], "sources"), false);
 
   // 未知菜单 / 本地曲目
   assert.deepEqual(await host._test.clickMenu("nope", t), {});
@@ -149,8 +151,8 @@ test("注册：清单中的设置默认值写入宿主，权限事件与控制�
   assert.ok(Object.keys(reg.sources).includes("toolkit-lyric"));
   assert.ok(Object.keys(reg.sources).includes("toolkit-cover"));
   assert.equal(host._test.settings.get(SETTING.volumeMax), 80);
-  assert.deepEqual(reg.menus.map((m) => m.id), [MENU.commentCopyHot, MENU.similarSongs, MENU.blockTrack, MENU.similarRoam, MENU.copyQueue, MENU.artistHot, MENU.podcastLatest]);
-  assert.deepEqual(Object.keys(MENU), ["commentCopyHot", "similarSongs", "similarRoam", "blockTrack", "copyQueue", "artistHot", "podcastLatest"]);
+  assert.deepEqual(reg.menus.map((m) => m.id), [MENU.commentCopyHot, MENU.similarSongs, MENU.blockTrack, MENU.similarRoam, MENU.copyQueue, MENU.artistHot, MENU.podcastLatest, MENU.stopAfterQueue]);
+  assert.deepEqual(Object.keys(MENU), ["commentCopyHot", "similarSongs", "similarRoam", "blockTrack", "copyQueue", "artistHot", "podcastLatest", "stopAfterQueue"]);
   assert.equal(host._test.calls.pause.length, 0);
   assert.equal(host._test.calls.setVolume.length, 0);
 });

@@ -1,6 +1,6 @@
 {
   "name": "splayer-next-toolkit",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "SPlayer Next 增强插件：只补宿主没有的评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词/封面补全、音量上限与夜间限制",
   "private": true,
   "type": "commonjs",

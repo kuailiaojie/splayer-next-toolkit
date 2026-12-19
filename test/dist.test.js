@@ -42,8 +42,8 @@ test("dist：清单字段完整且 @apiLevel/@grant 与所用方法一致", () =
   }
   // 用到 API 5 的 cover 候选字段与 total / hasMore；更高的能力未使用
   assert.match(header, /@apiLevel 5/);
-  assert.match(header, /@version 2\.3\.0/);
-  assert.match(header, /@changelog v2\.3\.0：新增「电台最新节目」/);
+  assert.match(header, /@version 2\.4\.0/);
+  assert.match(header, /@changelog v2\.4\.0：新增「队列播完停止」/);
   const grant = /@grant (.*)/.exec(header)[1].trim().split(/\s+/).sort();
   assert.deepEqual(grant, ["api", "control", "network", "ui"], "只申请实际用到的权限");
   assert.doesNotMatch(header, /library\b/);
@@ -81,9 +81,9 @@ test("dist：在无 DOM 的 vm 沙箱中加载后完成注册，菜单与设置�
   assert.equal(reg.controls, true);
   assert.deepEqual(Array.from(reg.events), ["trackChange", "playStateChange"]);
   assert.equal(reg.settings.length, 7);
-  assert.equal(reg.menus.length, 7);
+  assert.equal(reg.menus.length, 8);
   const menuIds = reg.menus.map((m) => m.id);
-  assert.deepEqual(Array.from(menuIds).sort(), ["artistHot", "blockTrack", "commentCopyHot", "copyQueue", "podcastLatest", "similarRoam", "similarSongs"]);
+  assert.deepEqual(Array.from(menuIds).sort(), ["artistHot", "blockTrack", "commentCopyHot", "copyQueue", "podcastLatest", "similarRoam", "similarSongs", "stopAfterQueue"]);
   assert.equal(reg.menus[0].id, "commentCopyHot");
   assert.equal(reg.menus[1].id, "similarSongs");
   assert.equal(reg.menus[1].label, "相似歌曲");
@@ -104,6 +104,10 @@ test("dist：在无 DOM 的 vm 沙箱中加载后完成注册，菜单与设置�
   assert.equal(reg.menus[6].id, "podcastLatest");
   assert.equal(reg.menus[6].label, "电台最新节目");
   assert.deepEqual(Array.from(reg.menus[6].sources), ["plugin"]);
+  assert.equal(reg.menus[7].id, "stopAfterQueue");
+  assert.equal(reg.menus[7].label, "开启播完停止");
+  assert.equal(reg.menus[7].sources, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(reg.menus[7], "sources"), false);
   assert.deepEqual(Object.keys(reg.sources).sort(), ["toolkit-cover", "toolkit-lyric", "toolkit-podcast"]);
   assert.ok(reg.sources["toolkit-lyric"] && reg.sources["toolkit-cover"] && reg.sources["toolkit-podcast"]);
   assert.equal(reg.sources["toolkit-podcast"].name, "Toolkit 播客（网易云）");

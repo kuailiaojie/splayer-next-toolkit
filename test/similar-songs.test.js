@@ -171,6 +171,7 @@ test("相似歌曲：菜单项与支持来源", () => {
     { id: MENU.copyQueue, label: "复制队列歌单" },
     { id: MENU.artistHot, label: "歌手热门歌曲", sources: ["netease"] },
     { id: MENU.podcastLatest, label: "电台最新节目", sources: ["plugin"] },
+    { id: MENU.stopAfterQueue, label: "开启播完停止" },
   ]);
 });
 

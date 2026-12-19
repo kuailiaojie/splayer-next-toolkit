@@ -1,4 +1,4 @@
-# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v2.3.0 修订版）
+# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v2.4.0 修订版）
 
 > 本文取代 v1.1.0 的旧版差距分析。v1.1.0 把「定时关闭、播放历史、音量渐入、复制歌词、复制歌名/ID/链接」等当成 Next 缺失，实际 Next 1.2.1 已经内置，属于误判；v1.2.0 起这些功能全部从插件移除，只保留 Next 确实没有的能力。
 
@@ -185,6 +185,7 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 复制队列歌单（歌曲菜单项之一，默认显示，不设 `sources`） | 无（Next 没有导出 / 复制当前播放队列入口，队列只能逐首操作） | 点击后通过 `player.getQueue({ limit: 100, offset })` 从 offset=0 自动翻页读取当前队列（上限 5 页 / 500 首），格式化为 `N. 歌名 - 歌手`（多歌手用 ` / ` 连接、无歌手只写歌名、空歌名跳过），返回 `copyText` + `toast`；空队列提示「队列是空的」，读取失败只记一次 `log.warn` 并提示「读取队列失败」，不抛给宿主 |
 | 歌手热门歌曲（歌曲菜单项之一，仅网易云曲目显示） | 无（Next 歌手详情页只有热门歌曲列表，歌曲右键菜单无歌手维度操作） | 取网易云曲目第一位带 id 的歌手，通过宿主 `api.call("netease", "artists", { id })` 取 `hotSongs` 前 20 首，复用 `mapSongToTrack` 映射为宿主 Track 并剔除当前曲自身；先查队列前 100 首按 id 去重，`fresh` 通过 `player.addToQueue(fresh, "next")` 插到当前曲之后，toast 报实际数量；全部已在队列时不入队；接口失败只记一次 `log.warn` 并提示「获取热门歌曲失败」，不抛给宿主；仅 `sources: ["netease"]`（QQ / 酷狗曲目没有歌手 id） |
 | 电台最新节目（歌曲菜单项之一，仅插件曲目显示） | 无（Next 没有按电台维度把最新节目加入队列的入口，插件搜索候选之前也只是可播放曲目） | 播客搜索候选在 `musicInfo` 中携带扩展字段 `radioId`（`toCandidate` 写入 `String(radio.id)`，无 id 省略）；菜单声明 `sources: ["plugin"]`，点击时校验 `track.source === "plugin"`、`pluginId`、`plugin.source` 与 `musicInfo.radioId`，不满足提示「这首歌不支持」；请求 `api/dj/program/byradio?radioId=<id>&limit=10&offset=0` 取当前电台最新 10 期，`fetchPrograms(radioId, 10)` 复用 `mapSongToTrack` 映射为宿主网易云 Track，剔除无 id、当前节目种子（同 `musicInfo.id`）后截断 10 期；先查队列前 100 首按 id 去重，`fresh` 通过 `player.addToQueue(fresh, "next")` 插到当前曲之后并提示「已加入 N 期节目」，全部已在队列时提示「最新节目已在队列」且不入队，`getQueue` 抛错回退提交数；请求失败/异常只记一次 `log.warn` 并提示「获取节目失败」，空节目提示「没找到最新节目」，不抛给宿主 |
+| 队列播完停止（歌曲菜单开关之一，默认关闭，不设 `sources`） | 无（Next 定时关闭只有「定时 1–180 分钟」与「等本曲结束」，没有队列维度；列表循环 / 单曲循环下队列播完会继续循环） | 菜单点击切换开关并持久化到插件本地 `storage`（`stopAfterQueue`），二次 `register` 刷新菜单 label；开启时用 `player.getStatus()` 读取当前 `repeat` 存入 `stopAfterQueueOriginal`，若当前不是顺序（`"off"`）则用 `player.setPlayMode({ repeat: "off" })` 临时关闭循环，当前队列播完自然停止；关闭时按记录恢复原循环模式并删除记录；切歌时若 `enabled` 且 `repeat !== "off"` 再压回 `"off"`（静默维持，失败按 60 秒节流写一次 `log.warn`）；与宿主「定时关闭 / 等本曲结束」互补 |
 | 相似歌曲（歌曲菜单项之一，默认显示） | 无（Next 无相似歌曲 / 私人漫游入口，issue #533） | 点击后请求网易云相似歌曲推荐并映射为宿主 Track，通过 `player.addToQueue(tracks, "next")` 插到当前曲之后，去重后最多 20 首；QQ / 酷狗曲目先用宿主 `music.searchOnline` 匹配网易云种子 |
 | 相似漫游（歌曲菜单开关之一，默认关闭） | 无（Next 无漫游 / 相似歌曲连续播放入口，issue #533 仍 open） | 菜单点击切换开关并持久化到插件本地 `storage`（`roamEnabled`），二次 `register` 刷新菜单 label；切歌时用 `player.getQueue({ limit: 1 })` 查队列，当前曲之后剩余 < 5 首才补队：请求相似歌曲、剔除屏蔽名单与队列已有曲目、最多 20 首，通过 `player.addToQueue(fresh, "end")` 追加到队列末尾；后台失败静默，只按 60 秒节流写一次 `log.warn`，不 toast |
 | 屏蔽歌曲（歌曲菜单项之一，默认显示） | 无（Next 没有普通歌曲屏蔽 / 黑名单能力，全仓只有私人 FM 的 `dislikeFmTrack`，`src/core/player/index.ts:1051`） | 菜单点击切换本地屏蔽名单（`storage` key `blocked`，`${source}:${id}`）；未屏蔽 → 加入并提示「已屏蔽这首歌」，已屏蔽 → 移除并提示「已取消屏蔽」；若当前正在播放刚屏蔽的曲目则 `player.next()` + 提示「已跳过不喜欢的歌」；`trackChange` 时自动跳过屏蔽曲（本会话同一首只跳一次，连续自动跳过 3 次后停手） |
@@ -195,7 +196,15 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 夜间降低音量上限 / 夜间时段（2 个设置） | 无 | 同属音量限制 |
 | 评论全屏设置项 | 无 | 见上 |
 
-插件 v2.3.0 共 7 个设置项（未新增）、7 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游、复制队列歌单、歌手热门歌曲、电台最新节目）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口与电台最新节目 byradio）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、歌手热门歌曲 `artists`、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离），不新增设置项。
+插件 v2.4.0 共 7 个设置项（未新增）、8 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游、复制队列歌单、歌手热门歌曲、电台最新节目、队列播完停止）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口与电台最新节目 byradio）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`、`player.getStatus`、`player.setPlayMode`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、歌手热门歌曲 `artists`、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离），不新增设置项。
+
+### v2.4.0 风险与已知限制（队列播完停止）
+
+- **功能语义是「开启期间不循环」**：通过把宿主循环模式临时改为顺序（`repeat: "off"`）实现「播完队列自然停止」。开启期间用户手动把循环模式改回列表循环（`list`）或单曲循环（`one`），功能会在下次切歌时再次压回 `"off"`；关闭功能后恢复开启前记录的循环设置（`stopAfterQueueOriginal`）。
+- **重启后开关状态从 storage 恢复**：`stopAfterQueue`（boolean）与 `stopAfterQueueOriginal`（string）持久化在插件本地 storage；启动时异步读取开关，与默认不同则二次 `register` 刷新菜单 label。若关闭功能时原设置记录丢失（例如用户手动清了 storage），不恢复循环模式，保持当前宿主设置（`"off"` 等实际状态）。
+- **失败降级**：开启时 `getStatus` 抛错只 `log.warn` 并继续开启（原设置置空，仍尝试强制顺序），`setPlayMode` 抛错仍返回 toast 并让状态保持开启，下次切歌会再尝试维持；切歌维持时 `getStatus` / `setPlayMode` 抛错按 60 秒节流写一次 `log.warn`，不弹 toast、不抛给宿主。
+- **依赖宿主公开 API 语义**：依赖 `player.getStatus().repeat` 能返回 `"off"` 与 `player.setPlayMode({ repeat: "off" })` 可关闭循环（官方文档只明示 `"list" | "one"`）；若宿主不接受 `"off"`，开启时切换会失败并降级为仅记录状态与告警，不会破坏播放。
+- **真机未逐项点验**：v2.4.0 队列播完停止由假宿主单元测试与 dist 集成测试覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。
 
 ### v2.3.0 风险与已知限制（电台最新节目）
 

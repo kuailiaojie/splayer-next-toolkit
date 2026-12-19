@@ -149,7 +149,7 @@ function loadPlugin(options) {
   let registration = { events: [], controls: false, settings: [], menus: [] };
   const logs = [];
   const notifications = [];
-  const calls = { register: 0, request: [], setVolume: [], pause: [], play: [], next: [], prev: [], seek: [], api: [], searchOnline: [], addToQueue: [], getQueue: [] };
+  const calls = { register: 0, request: [], setVolume: [], pause: [], play: [], next: [], prev: [], seek: [], api: [], searchOnline: [], addToQueue: [], getQueue: [], setPlayMode: [] };
   const requestLog = [];
   let ready = false;
   let pendingPrimeTimers = 0;
@@ -305,6 +305,14 @@ function loadPlugin(options) {
           calls.setVolume.push(v);
           playerStatus.volume = v;
         }
+      },
+      setPlayMode(mode) {
+        checkGrant("control");
+        const next = Object.assign({}, mode || {});
+        calls.setPlayMode.push(next);
+        if (next.repeat !== undefined) playerStatus.repeat = next.repeat;
+        if (next.shuffle !== undefined) playerStatus.shuffle = next.shuffle;
+        return Promise.resolve();
       },
       play() {
         checkGrant("control");

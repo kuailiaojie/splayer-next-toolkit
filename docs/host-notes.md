@@ -1,11 +1,11 @@
-# SPlayer Next 宿主能力与插件注入路径笔记（v2.3.0）
+# SPlayer Next 宿主能力与插件注入路径笔记（v2.4.0）
 
-本文记录 v2.3.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果、播客搜索插件源事实和后续维护检查点，避免以后重复踩坑或误判。
+本文记录 v2.4.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果、播客搜索插件源事实和后续维护检查点，避免以后重复踩坑或误判。
 
 ## 1. 分析基线
 
 - 宿主仓库：`SPlayer-Dev/SPlayer-Next`，tag `v1.2.1`（commit `3983c94`，`package.json` 版本 `1.2.1`）。
-- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v2.3.0。
+- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v2.4.0。
 - 宿主插件文档（仓库内）：`docs/plugins/api.md`、`docs/plugins/source.md`、`docs/plugins/control.md`、`docs/plugins/development.md`、`docs/plugins-usage.md`。
 
 ## 2. 插件运行环境
@@ -27,11 +27,11 @@
 
 - 权限清单：`shared/types/plugin.ts:37`：`PLUGIN_GRANTS = ["network", "control", "ui", "library", "api"]`。
 - 宿主解析脚本头部 `@grant` 时**总是先加入 `network`**（`electron/main/plugins/loader.ts:159-166` 的 `deriveGrants`），再去重合并声明的权限。也就是说即使不写 `@grant network`，插件也默认有联网权限。
-- 插件 v2.3.0 头部声明：`@grant network control ui api`（v2.3.0 未新增权限），对应实际公开 API 调用：
+- 插件 v2.4.0 头部声明：`@grant network control ui api`（v2.4.0 未新增权限），对应实际公开 API 调用：
   - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；相似歌曲与漫游走 `splayer.request`（网易云推荐接口）与 `music.searchOnline`；播客搜索与电台最新节目走 `splayer.request`（网易云电台搜索 / 节目列表公开接口）；也是宿主默认授予项。
   - `api`：`splayer.api.call(...)` 读取评论、歌手热门歌曲（`netease` / `artists`），以及播客播放地址（`netease` / `song_url`）与歌词（`netease` / `lyric`）。
   - `ui`：歌曲菜单 `menus`、菜单返回 `toast` 与 `splayer.notify` 提示（v1.4.0 的屏蔽自动跳过提示也走 `notify`）。
-  - `control`：`player.getStatus()`、`player.setVolume()`、`player.addToQueue()`、`player.getQueue()`、`player.getNowPlaying()`、`player.next()`、播放事件与 `controls: true`。
+  - `control`：`player.getStatus()`、`player.setVolume()`、`player.setPlayMode()`、`player.addToQueue()`、`player.getQueue()`、`player.getNowPlaying()`、`player.next()`、播放事件与 `controls: true`。
   - 不使用 `library`（不访问本地曲库）。
 - 注意：通过 `Buffer` 拿到真实 `process` 并打开主进程 inspector 属于**权限模型之外**的能力，`@grant` 无法声明也无法拦截；这是评论全屏方案的核心风险（详见 docs/gap-analysis.md 第三节）。
 
@@ -238,6 +238,13 @@
 - 入队沿用 v1.4.0 数量修正：`player.getQueue({ limit: 100, offset: 0 })` 取队列已有 id 过滤出 `fresh`，`fresh.length > 0` 时 `player.addToQueue(fresh, "next")` 并提示「已加入 N 期节目」；全部已在队列时提示「最新节目已在队列」且不调用 `addToQueue`；`getQueue` 抛错时回退 `addToQueue(tracks, "next")` 用返回的 `count`（提交数）提示。外层 try/catch 兜底为 `log.warn` 一次 + 「获取节目失败」，不抛给宿主；`fetchPrograms` 失败/异常只 `log.warn` 一次 + 「获取节目失败」，空节目提示「没找到最新节目」。
 - 旧候选兼容：v1.5.0 起、v2.3.0 之前入队的播客候选没有 `radioId` 字段，点击该菜单提示「这首歌不支持」，重新搜索加入即可。
 
+### 4.10 队列播完停止（v2.4.0）：`player.getStatus().repeat`、`player.setPlayMode` 与 storage 双 key
+
+- `player.getStatus()`（API 4、`control` 权限，无需参数）返回 `PlaybackStatusSnapshot`：`{ state, positionMs, durationMs, volume, isFinished, currentIndex, repeat, shuffle }`。其中 `repeat` 为当前循环模式（`"list"` 列表循环 / `"one"` 单曲循环 / `"off"` 顺序不循环；宿主文档状态表只列了 `"list" | "one"`，实际顺序播放状态对应不循环，插件统一把非 `"off"` 视为开启循环）；`currentIndex` 需 API 5+，无选中曲目时为 `-1`。
+- `player.setPlayMode(mode)`（API 4、`control` 权限）可修改循环与随机模式：至少传一个字段，省略字段保持不变，返回 `Promise<void>`。插件只传 `{ repeat: "off" }`（开启播完停止时临时关闭循环）或 `{ repeat: original }`（关闭时恢复原设置），不触动 `shuffle`；启用与关闭时失败只 `log.warn` 并继续，切歌维持时失败按 60 秒节流 `log.warn`，不弹 toast。
+- storage 双 key（API 1，无权限，按插件 ID 隔离）：`stopAfterQueue`（boolean，默认 `false`，开关状态）与 `stopAfterQueueOriginal`（string，开启前宿主 `repeat`：`"list" | "one" | "off"`；开启时写入，关闭时读取并校验后恢复循环模式随后 `storage.remove`）；启动时异步读 `stopAfterQueue`，与默认不同则二次 `register` 刷新菜单 label（复用相似漫游的 load 模式）。
+- 读取 `getStatus` 失败时开启流程继续（`stopAfterQueueOriginal` 置空、仍尝试 `setPlayMode({ repeat: "off" })`），关闭时原记录为空或非法则不调用 `setPlayMode`，保持当前宿主循环设置。
+
 ## 5. 维护检查点（Next 升级时逐项检查）
 
 1. `MusicCommentsDialog.vue` 是否仍用 `SDialog`，`width="min(860px, 92vw)"`、`height="min(720px, 84vh)"` 是否变化；若变化，同步 `COMMENT_WIDTH_TOKEN` / `COMMENT_HEIGHT_TOKEN`。
@@ -259,3 +266,4 @@
 16. 检查 `useTrackMenu.ts` 插件菜单分支是否仍执行 `copyText` 写入剪贴板与 `toast` 提示；`player.getQueue` 的 `limit` 上限（100）、`total` / 空页终止语义与 5 秒超时是否变化，复制队列歌单的 5 页 / 500 首上限与翻页停止条件依赖它们。
 17. 检查宿主 `electron/main/apis/netease/modules/artists.ts` 是否仍注册为 `artists` 模块、响应 `body.hotSongs` 字段是否仍与 simiSong 同构（变化时同步 `src/features/artist-hot.js` 与 `mapSongToTrack`），以及 `neteaseToTrack` 是否仍将 `artists[].id` 字符串化（菜单仅对 `netease` 曲目显示依赖歌手 id）。
 18. 检查宿主 `electron/main/plugins/search.ts` 的 `searchPluginTracks` 是否仍把插件候选作为 loose object 原样持久化（扩展字段 `radioId` 能经 `plugin.musicInfo` 取回）、`track.plugin` 是否仍包含 `pluginId` / `source` / `musicInfo`，以及 `useTrackMenu.ts` 是否仍按 `menu.sources.includes(track.source)` 过滤（插件曲目 `source === "plugin"`）；并确认 `api/dj/program/byradio` 的 `limit=10` 与 `programs[].mainSong` 字段保持可用。
+19. 检查宿主 `player.getStatus()` 的 `repeat` 字段（含顺序 / 不循环 `"off"`）与 `player.setPlayMode({ repeat })` 是否仍接受 `"off"`、`"list"`、`"one"`（API 4、`control`）；若宿主改为 `"off"` 以外的枚举值，同步 `src/features/stop-after-queue.js` 的 `VALID_REPEAT` 与开关/切歌维持逻辑；同时确认 storage 双 key（`stopAfterQueue` / `stopAfterQueueOriginal`）与二次 `register` 刷新菜单 label 仍可用。

@@ -7,7 +7,7 @@
  * - events：register.events + player.on 派发
  * - actions：on("menuClick" | "musicSearch" | ...)
  * - request：可编程的应答队列
- * - player 控制：记录 setVolume / pause / next 调用；getQueue / getNowPlaying 可编程
+ * - player 控制：记录 setVolume / pause / next / setPlayMode 调用；getStatus / getQueue / getNowPlaying 可编程
  * - register：记录每次调用的 menus 快照（用于断言动态 label 更新）
  */
 function createFakeHost(options) {
@@ -18,7 +18,7 @@ function createFakeHost(options) {
   const playerHandlers = new Map();
   const actionHandlers = new Map();
   const registrations = [];
-  const calls = { setVolume: [], pause: [], notify: [], request: [], play: [], next: [], prev: [], api: [], searchOnline: [], addToQueue: [], getQueue: [] };
+  const calls = { setVolume: [], setPlayMode: [], pause: [], notify: [], request: [], play: [], next: [], prev: [], api: [], searchOnline: [], addToQueue: [], getQueue: [] };
   const apiResponses = [];
   let apiHandler = null;
   let requestHandler = null;
@@ -28,6 +28,8 @@ function createFakeHost(options) {
   let getQueueResult = undefined;
   let getQueuePages = null;
   let getNowPlayingResult = undefined;
+  let getStatusResult = undefined;
+  let setPlayModeResult = undefined;
   const log = { debug: [], info: [], warn: [], error: [] };
 
   function cloneStorageValue(value) {
@@ -45,7 +47,7 @@ function createFakeHost(options) {
   }
   const responses = [];
   let status = Object.assign(
-    { state: "playing", positionMs: 0, durationMs: 240000, volume: 1, isFinished: false, currentIndex: 0, repeat: "list", shuffle: "off" },
+    { state: "paused", positionMs: 0, durationMs: 0, volume: 0.5, isFinished: false, currentIndex: -1, repeat: "list", shuffle: "off" },
     opts.status || {},
   );
 
@@ -139,8 +141,29 @@ function createFakeHost(options) {
       prev() { calls.prev.push(1); },
       seek(ms) { status.positionMs = ms; },
       setVolume(v) { calls.setVolume.push(v); status.volume = v; },
+      async setPlayMode(mode) {
+        const next = Object.assign({}, mode || {});
+        calls.setPlayMode.push(next);
+        if (typeof setPlayModeResult === "function") {
+          const result = setPlayModeResult(next);
+          if (result instanceof Error) throw result;
+          if (result !== undefined) return result;
+        }
+        if (setPlayModeResult instanceof Error) throw setPlayModeResult;
+        if (next.repeat !== undefined) status.repeat = next.repeat;
+        if (next.shuffle !== undefined) status.shuffle = next.shuffle;
+      },
       async getPosition() { return status.positionMs; },
-      async getStatus() { return Object.assign({}, status); },
+      async getStatus() {
+        if (typeof getStatusResult === "function") {
+          const result = getStatusResult();
+          if (result instanceof Error) throw result;
+          return result === undefined ? Object.assign({}, status) : result;
+        }
+        if (getStatusResult instanceof Error) throw getStatusResult;
+        if (getStatusResult !== undefined) return Object.assign({}, getStatusResult);
+        return Object.assign({}, status);
+      },
       async getNowPlaying() {
         if (typeof getNowPlayingResult === "function") return getNowPlayingResult();
         if (getNowPlayingResult instanceof Error) throw getNowPlayingResult;
@@ -204,6 +227,8 @@ function createFakeHost(options) {
       /** 按 offset/limit 取整页索引的预设分页；页可为 Error 模拟该页抛错 */
       setGetQueuePages(pages) { getQueuePages = Array.isArray(pages) ? pages : null; getQueueResult = undefined; },
       setGetNowPlayingResult(result) { getNowPlayingResult = result; },
+      setGetStatusResult(result) { getStatusResult = result; },
+      setPlayModeResult(result) { setPlayModeResult = result; },
       setStorage(key, value) { storage.set(key, cloneStorageValue(value)); },
       get status() { return status; },
       setStatus(patch) { Object.assign(status, patch); },

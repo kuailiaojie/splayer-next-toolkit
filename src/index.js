@@ -3,7 +3,7 @@
 /**
  * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
  * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
- * 屏蔽歌曲、复制队列歌单、歌手热门歌曲、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+ * 屏蔽歌曲、复制队列歌单、歌手热门歌曲、队列播完停止、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
  */
 const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = require("./core/constants");
 const { createVolumeLimiter } = require("./features/volume-limiter");
@@ -17,6 +17,7 @@ const { createSimilarRoam } = require("./features/similar-roam");
 const { createPodcastSearch } = require("./features/podcast-search");
 const { createQueueExport } = require("./features/queue-export");
 const { createArtistHot } = require("./features/artist-hot");
+const { createStopAfterQueue } = require("./features/stop-after-queue");
 
 /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
 function buildSettings() {
@@ -101,8 +102,9 @@ function createToolkit(ctx) {
   const queueExport = createQueueExport(context);
   const artistHot = createArtistHot(context);
   let roam = null;
+  let stopAfterQueue = null;
 
-  /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目（共 7 项） */
+  /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目 + 队列播完停止（共 8 项） */
   function buildMenus() {
     return comments.menus()
       .concat(similar.menus())
@@ -110,7 +112,8 @@ function createToolkit(ctx) {
       .concat(roam.menus())
       .concat(queueExport.menus())
       .concat(artistHot.menus())
-      .concat(podcast.menus());
+      .concat(podcast.menus())
+      .concat(stopAfterQueue.menus());
   }
 
   /** 汇总元数据扩展源 */
@@ -131,6 +134,7 @@ function createToolkit(ctx) {
 
   context.reRegister = registerAll;
   roam = createSimilarRoam(context, { similar: similar, blacklist: blacklist });
+  stopAfterQueue = createStopAfterQueue(context, { reRegister: registerAll });
 
   async function onMenuClick(req) {
     const menuId = req && req.menuId;
@@ -148,7 +152,9 @@ function createToolkit(ctx) {
     const artistHotRes = await artistHot.onMenuClick(menuId, track);
     if (artistHotRes) return artistHotRes;
     const podcastRes = await podcast.onMenuClick(menuId, track);
-    return podcastRes || {};
+    if (podcastRes) return podcastRes;
+    const stopRes = await stopAfterQueue.onMenuClick(menuId, track);
+    return stopRes || {};
   }
 
   function onSettingChange(key, value) {
@@ -176,15 +182,23 @@ function createToolkit(ctx) {
     });
 
     roam.start();
+    stopAfterQueue.start();
 
-    // 唯一 trackChange 订阅点：先限流，再屏蔽（跳过的曲目不再触发漫游补队），再漫游
+    // 唯一 trackChange 订阅点：先限流，再屏蔽（跳过的曲目不再触发漫游补队），再漫游，最后队列播完停止（与是否跳过无关）
     splayer.player.on("trackChange", function (data) {
       limiter.onTrackChange(data);
       const track = data && data.track;
       function dispatch() {
         const blocked = blacklist.onTrackChange(track);
-        if (blocked && blocked.skipped) return null;
-        return roam.onTrackChange(track, blocked);
+        const pending = [];
+        if (!(blocked && blocked.skipped)) {
+          const roamResult = roam.onTrackChange(track, blocked);
+          if (roamResult && typeof roamResult.then === "function") pending.push(roamResult);
+        }
+        const stopResult = stopAfterQueue.onTrackChange(track);
+        if (stopResult && typeof stopResult.then === "function") pending.push(stopResult);
+        if (!pending.length) return null;
+        return pending.length === 1 ? pending[0] : Promise.all(pending);
       }
       if (blacklist.isReady() && roam.isReady()) {
         const result = dispatch();
@@ -246,6 +260,7 @@ function createToolkit(ctx) {
     roam: roam,
     queueExport: queueExport,
     artistHot: artistHot,
+    stopAfterQueue: stopAfterQueue,
     fullscreen: fullscreen,
   };
 }

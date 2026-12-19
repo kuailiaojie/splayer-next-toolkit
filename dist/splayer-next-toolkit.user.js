@@ -1,12 +1,12 @@
 /**
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
- * @version 2.3.0
+ * @version 2.4.0
  * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词与封面缺失时联网补全、音量上限与夜间限制
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
- * @changelog v2.3.0：新增「电台最新节目」——播客曲目菜单一键把当前电台最新 10 期节目加入队列（自动去重；不新增权限与设置项）
+ * @changelog v2.4.0：新增「队列播完停止」——菜单开关开启后，当前队列播完自动停止、不再循环（关闭时恢复之前的循环设置；不新增权限与设置项）
  * @apiLevel 5
  * @grant network control ui api
  */
@@ -48,7 +48,7 @@
      * 所有功能模块共用，避免各自硬编码字符串。
      */
     const PLUGIN_ID = "kxin.splayer-next-toolkit";
-    const PLUGIN_VERSION = "2.3.0";
+    const PLUGIN_VERSION = "2.4.0";
 
     /** 宿主 API 级别：musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5 */
     const API_LEVEL = 5;
@@ -64,7 +64,7 @@
       volumeNightRange: "volumeNightRange",
     });
 
-    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单、歌手热门歌曲、电台最新节目 */
+    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单、歌手热门歌曲、电台最新节目、队列播完停止 */
     const MENU = Object.freeze({
       commentCopyHot: "commentCopyHot",
       similarSongs: "similarSongs",
@@ -73,6 +73,7 @@
       copyQueue: "copyQueue",
       artistHot: "artistHot",
       podcastLatest: "podcastLatest",
+      stopAfterQueue: "stopAfterQueue",
     });
 
     module.exports = {
@@ -1470,6 +1471,267 @@
       PAGE_SIZE,
       MAX_PAGES,
       MAX_TRACKS,
+    };
+
+  });
+  // ---- features/stop-after-queue.js ----
+  __define("features/stop-after-queue.js", function (module, exports, __load) {
+    "use strict";
+
+    /**
+     * 队列播完停止：宿主「定时关闭」（AutoClose）只有「定时（1–180 分钟）」与「等本曲结束」，
+     * 没有「播完当前队列后停止」。宿主在列表循环 / 单曲循环下队列播完会继续循环，
+     * 本模块通过菜单开关在开启期间把宿主循环模式强制为顺序（repeat: "off"）实现
+     * 「播完当前队列自然停止」，关闭时恢复开启前的循环偏好。
+     *
+     * 状态持久化：storage key "stopAfterQueue"（boolean，默认 false）与
+     * "stopAfterQueueOriginal"（string，开启前宿主 repeat 设置，关闭后删除）。
+     * 菜单 label 动态显示「开启播完停止 / 关闭播完停止」，不设 sources（任意来源歌曲都显示）。
+     * 切歌时维持顺序模式（覆盖用户手动改回的循环），后台失败只按 60 秒节流写一次日志告警，
+     * 不弹 toast、不抛异常。
+     *
+     * 用到的宿主方法：storage(1, 无权限)、register.menus(2, ui)、on("menuClick")(2, ui)、
+     * player.getStatus(4, control)、player.setPlayMode(4, control)、player.on("trackChange") 由 index 统一转发。
+     */
+    const { MENU } = __load("../core/constants");
+
+    const STOP_KEY = "stopAfterQueue";
+    const ORIGINAL_KEY = "stopAfterQueueOriginal";
+    const VALID_REPEAT = ["list", "one", "off"];
+    const WARN_THROTTLE_MS = 60000;
+
+    function createStopAfterQueue(ctx, deps) {
+      const splayer = ctx.splayer;
+      const clock = typeof ctx.now === "function"
+        ? ctx.now
+        : (ctx.clock && typeof ctx.clock.now === "function"
+          ? function () { return ctx.clock.now(); }
+          : (typeof Date.now === "function" ? function () { return Date.now(); } : function () { return 0; }));
+
+      let enabled = false;
+      let ready = false;
+      let loadPromise = null;
+      let lastWarnAt = null;
+
+      function now() {
+        try {
+          const value = Number(clock());
+          return Number.isFinite(value) ? value : 0;
+        } catch (_) {
+          return 0;
+        }
+      }
+
+      /** 后台失败日志：同一类告警 60 秒内至多写一次，调用方静默 */
+      function warnThrottled(message, error) {
+        const current = now();
+        if (lastWarnAt !== null && current - lastWarnAt < WARN_THROTTLE_MS) return;
+        lastWarnAt = current;
+        try {
+          splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+
+      /** 用户动作失败日志：每次动作最多一条，不让异常抛给宿主 */
+      function warnOnce(message, error) {
+        try {
+          splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+
+      function isEnabled() {
+        return enabled;
+      }
+
+      function menus() {
+        return [{
+          id: MENU.stopAfterQueue,
+          label: enabled ? "关闭播完停止" : "开启播完停止",
+        }];
+      }
+
+      function requestReRegister() {
+        try {
+          if (deps && typeof deps.reRegister === "function") return deps.reRegister();
+          if (typeof ctx.reRegister === "function") return ctx.reRegister();
+        } catch (error) {
+          warnThrottled("[toolkit] stop after queue: re-register failed", error);
+        }
+        return null;
+      }
+
+      function storageGet(key) {
+        return Promise.resolve()
+          .then(function () {
+            if (!splayer.storage || typeof splayer.storage.get !== "function") return null;
+            return splayer.storage.get(key);
+          });
+      }
+
+      async function storageSet(key, value) {
+        try {
+          if (splayer.storage && typeof splayer.storage.set === "function") {
+            await splayer.storage.set(key, value);
+          }
+        } catch (error) {
+          warnOnce("[toolkit] stop after queue: save failed", error);
+        }
+      }
+
+      async function storageRemove(key) {
+        try {
+          if (splayer.storage && typeof splayer.storage.remove === "function") {
+            await splayer.storage.remove(key);
+          }
+        } catch (error) {
+          warnOnce("[toolkit] stop after queue: remove failed", error);
+        }
+      }
+
+      function loadEnabled() {
+        return storageGet(STOP_KEY)
+          .then(function (value) {
+            const stored = value === true;
+            if (stored !== enabled) {
+              enabled = stored;
+              requestReRegister();
+            }
+          })
+          .catch(function (error) {
+            warnThrottled("[toolkit] stop after queue: load failed", error);
+          })
+          .then(function () {
+            ready = true;
+          });
+      }
+
+      /** 启动时异步读一次开关；与默认值（关）不同才重新注册刷新菜单文案 */
+      function start() {
+        if (!loadPromise) loadPromise = loadEnabled();
+        return loadPromise;
+      }
+
+      function readyPromise() {
+        return loadPromise || Promise.resolve();
+      }
+
+      function isReady() {
+        return ready;
+      }
+
+      /** 取当前宿主循环模式；失败返回空串并告警（不抛出） */
+      async function readRepeat() {
+        try {
+          const status = await splayer.player.getStatus();
+          const repeat = status && typeof status.repeat === "string" ? status.repeat : "";
+          return repeat;
+        } catch (error) {
+          warnOnce("[toolkit] stop after queue: getStatus failed", error);
+          return "";
+        }
+      }
+
+      /** 菜单动作：把宿主循环模式改为指定值；失败只告警，不抛出 */
+      async function applyRepeat(repeat) {
+        try {
+          await splayer.player.setPlayMode({ repeat: repeat });
+          return true;
+        } catch (error) {
+          warnOnce("[toolkit] stop after queue: setPlayMode failed", error);
+          return false;
+        }
+      }
+
+      async function enable() {
+        enabled = true;
+        await storageSet(STOP_KEY, true);
+        const original = await readRepeat();
+        await storageSet(ORIGINAL_KEY, original);
+        if (original !== "off") await applyRepeat("off");
+        requestReRegister();
+        return { toast: "开启播完停止" };
+      }
+
+      async function disable() {
+        enabled = false;
+        await storageSet(STOP_KEY, false);
+        let original = "";
+        try {
+          const stored = await storageGet(ORIGINAL_KEY);
+          if (typeof stored === "string") original = stored;
+        } catch (error) {
+          warnOnce("[toolkit] stop after queue: load original failed", error);
+        }
+        if (original && VALID_REPEAT.indexOf(original) !== -1) {
+          await applyRepeat(original);
+        }
+        await storageRemove(ORIGINAL_KEY);
+        requestReRegister();
+        return { toast: "关闭播完停止" };
+      }
+
+      async function onMenuClick(menuId) {
+        if (menuId !== MENU.stopAfterQueue) return null;
+        await start();
+        if (enabled) return disable();
+        return enable();
+      }
+
+      /**
+       * 切歌时调用（由 index.js 统一转发，模块内部不订阅 player.on）。
+       * 开启期间维持顺序循环：宿主 repeat 不是 "off"（用户手动改回 list/one）时压回 "off"；
+       * 后台失败只按 60 秒节流写一次日志，不弹 toast、不抛异常。
+       */
+      async function onTrackChange(track) {
+        if (!ready) {
+          try {
+            await start();
+          } catch (_) {
+            /* loadEnabled 已处理异常 */
+          }
+        }
+        if (!enabled) return;
+        let status;
+        try {
+          status = await splayer.player.getStatus();
+        } catch (error) {
+          warnThrottled("[toolkit] stop after queue: getStatus failed", error);
+          return;
+        }
+        const repeat = status && typeof status.repeat === "string" ? status.repeat : "";
+        if (repeat === "off") return;
+        try {
+          await splayer.player.setPlayMode({ repeat: "off" });
+        } catch (error) {
+          warnThrottled("[toolkit] stop after queue: setPlayMode failed", error);
+        }
+      }
+
+      return {
+        menus: menus,
+        onMenuClick: onMenuClick,
+        onTrackChange: onTrackChange,
+        start: start,
+        ready: readyPromise,
+        isReady: isReady,
+        isEnabled: isEnabled,
+        STOP_KEY: STOP_KEY,
+        ORIGINAL_KEY: ORIGINAL_KEY,
+        VALID_REPEAT: VALID_REPEAT,
+        WARN_THROTTLE_MS: WARN_THROTTLE_MS,
+      };
+    }
+
+    module.exports = {
+      createStopAfterQueue,
+      STOP_KEY,
+      ORIGINAL_KEY,
+      VALID_REPEAT,
+      WARN_THROTTLE_MS,
     };
 
   });
@@ -3070,7 +3332,7 @@
     /**
      * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
      * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
-     * 屏蔽歌曲、复制队列歌单、歌手热门歌曲、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+     * 屏蔽歌曲、复制队列歌单、歌手热门歌曲、队列播完停止、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
      */
     const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = __load("./core/constants");
     const { createVolumeLimiter } = __load("./features/volume-limiter");
@@ -3084,6 +3346,7 @@
     const { createPodcastSearch } = __load("./features/podcast-search");
     const { createQueueExport } = __load("./features/queue-export");
     const { createArtistHot } = __load("./features/artist-hot");
+    const { createStopAfterQueue } = __load("./features/stop-after-queue");
 
     /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
     function buildSettings() {
@@ -3168,8 +3431,9 @@
       const queueExport = createQueueExport(context);
       const artistHot = createArtistHot(context);
       let roam = null;
+      let stopAfterQueue = null;
 
-      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目（共 7 项） */
+      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目 + 队列播完停止（共 8 项） */
       function buildMenus() {
         return comments.menus()
           .concat(similar.menus())
@@ -3177,7 +3441,8 @@
           .concat(roam.menus())
           .concat(queueExport.menus())
           .concat(artistHot.menus())
-          .concat(podcast.menus());
+          .concat(podcast.menus())
+          .concat(stopAfterQueue.menus());
       }
 
       /** 汇总元数据扩展源 */
@@ -3198,6 +3463,7 @@
 
       context.reRegister = registerAll;
       roam = createSimilarRoam(context, { similar: similar, blacklist: blacklist });
+      stopAfterQueue = createStopAfterQueue(context, { reRegister: registerAll });
 
       async function onMenuClick(req) {
         const menuId = req && req.menuId;
@@ -3215,7 +3481,9 @@
         const artistHotRes = await artistHot.onMenuClick(menuId, track);
         if (artistHotRes) return artistHotRes;
         const podcastRes = await podcast.onMenuClick(menuId, track);
-        return podcastRes || {};
+        if (podcastRes) return podcastRes;
+        const stopRes = await stopAfterQueue.onMenuClick(menuId, track);
+        return stopRes || {};
       }
 
       function onSettingChange(key, value) {
@@ -3243,15 +3511,23 @@
         });
 
         roam.start();
+        stopAfterQueue.start();
 
-        // 唯一 trackChange 订阅点：先限流，再屏蔽（跳过的曲目不再触发漫游补队），再漫游
+        // 唯一 trackChange 订阅点：先限流，再屏蔽（跳过的曲目不再触发漫游补队），再漫游，最后队列播完停止（与是否跳过无关）
         splayer.player.on("trackChange", function (data) {
           limiter.onTrackChange(data);
           const track = data && data.track;
           function dispatch() {
             const blocked = blacklist.onTrackChange(track);
-            if (blocked && blocked.skipped) return null;
-            return roam.onTrackChange(track, blocked);
+            const pending = [];
+            if (!(blocked && blocked.skipped)) {
+              const roamResult = roam.onTrackChange(track, blocked);
+              if (roamResult && typeof roamResult.then === "function") pending.push(roamResult);
+            }
+            const stopResult = stopAfterQueue.onTrackChange(track);
+            if (stopResult && typeof stopResult.then === "function") pending.push(stopResult);
+            if (!pending.length) return null;
+            return pending.length === 1 ? pending[0] : Promise.all(pending);
           }
           if (blacklist.isReady() && roam.isReady()) {
             const result = dispatch();
@@ -3313,6 +3589,7 @@
         roam: roam,
         queueExport: queueExport,
         artistHot: artistHot,
+        stopAfterQueue: stopAfterQueue,
         fullscreen: fullscreen,
       };
     }
