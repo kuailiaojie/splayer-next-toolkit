@@ -27,8 +27,27 @@ function pickArtistId(track) {
   return "";
 }
 
-function createArtistHot(ctx) {
+function createArtistHot(ctx, deps) {
   const splayer = ctx.splayer;
+  const blockArtist = deps && deps.blockArtist ? deps.blockArtist : null;
+
+  async function awaitBlockArtistReady() {
+    if (!blockArtist || typeof blockArtist.ready !== "function") return;
+    try {
+      await blockArtist.ready();
+    } catch (_) {
+      /* 加载失败已在屏蔽歌手模块记录 */
+    }
+  }
+
+  function isBlockedArtistTrack(track) {
+    if (!blockArtist || typeof blockArtist.isBlocked !== "function") return false;
+    try {
+      return blockArtist.isBlocked(track) === true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function menus() {
     return [{
@@ -71,12 +90,15 @@ function createArtistHot(ctx) {
       const hotSongs = Array.isArray(body.hotSongs) ? body.hotSongs : [];
       if (!hotSongs.length) return { toast: "没找到热门歌曲" };
 
+      await awaitBlockArtistReady();
       const seedId = track.id == null ? "" : String(track.id);
-      const tracks = hotSongs
+      const mapped = hotSongs
         .slice(0, MAX_TRACKS)
         .filter(function (song) { return song && song.id != null; })
         .map(mapSongToTrack)
         .filter(function (item) { return String(item.id) !== seedId; });
+      const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
+      if (!tracks.length) return { toast: "没找到热门歌曲" };
 
       // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
       let existingIds = null;

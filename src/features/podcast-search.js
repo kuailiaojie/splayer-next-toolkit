@@ -87,8 +87,27 @@ function radioProgramsUrl(radioId, limit) {
   return PROGRAM_URL + "?" + query.toString();
 }
 
-function createPodcastSearch(ctx) {
+function createPodcastSearch(ctx, deps) {
   const splayer = ctx.splayer;
+  const blockArtist = deps && deps.blockArtist ? deps.blockArtist : null;
+
+  async function awaitBlockArtistReady() {
+    if (!blockArtist || typeof blockArtist.ready !== "function") return;
+    try {
+      await blockArtist.ready();
+    } catch (_) {
+      /* 加载失败已在屏蔽歌手模块记录 */
+    }
+  }
+
+  function isBlockedArtistTrack(track) {
+    if (!blockArtist || typeof blockArtist.isBlocked !== "function") return false;
+    try {
+      return blockArtist.isBlocked(track) === true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function warn(message, detail) {
     try {
@@ -296,13 +315,15 @@ function createPodcastSearch(ctx) {
       }
       if (!Array.isArray(programs) || !programs.length) return { toast: "没找到最新节目" };
 
+      await awaitBlockArtistReady();
       const seedId = musicInfo.id == null ? "" : String(musicInfo.id);
-      const tracks = programs
+      const mapped = programs
         .map(function (program) { return program && program.mainSong ? program.mainSong : null; })
         .filter(function (song) { return song && song.id != null && String(song.id).trim() !== ""; })
         .map(mapSongToTrack)
         .filter(function (item) { return item.id && item.id !== seedId; })
         .slice(0, LATEST_PROGRAM_LIMIT);
+      const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
       if (!tracks.length) return { toast: "没找到最新节目" };
 
       // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重

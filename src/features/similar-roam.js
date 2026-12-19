@@ -23,6 +23,7 @@ function createSimilarRoam(ctx, deps) {
   const splayer = ctx.splayer;
   const similar = deps && deps.similar;
   const blacklist = deps && deps.blacklist;
+  const blockArtist = deps && deps.blockArtist;
   const clock = typeof ctx.now === "function"
     ? ctx.now
     : (ctx.clock && typeof ctx.clock.now === "function"
@@ -138,6 +139,24 @@ function createSimilarRoam(ctx, deps) {
     }
   }
 
+  function isBlockedArtistTrack(track) {
+    if (!blockArtist || typeof blockArtist.isBlocked !== "function") return false;
+    try {
+      return blockArtist.isBlocked(track) === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function awaitBlockArtistReady() {
+    if (!blockArtist || typeof blockArtist.ready !== "function") return;
+    try {
+      await blockArtist.ready();
+    } catch (_) {
+      /* 加载失败已在屏蔽歌手模块记录 */
+    }
+  }
+
   /**
    * 切歌时调用（由 index.js 统一转发，模块内部不订阅 player.on）。
    * blacklistResult 可选：index.js 已先调用 blacklist.onTrackChange 并传入结果；
@@ -169,6 +188,7 @@ function createSimilarRoam(ctx, deps) {
     }
     if (skipped) return { queued: 0, skipped: true };
     if (inFlight) return { queued: 0, skipped: false };
+    await awaitBlockArtistReady();
 
     inFlight = true;
     try {
@@ -196,7 +216,7 @@ function createSimilarRoam(ctx, deps) {
       let fresh = raw.map(function (song) { return mapper(song); }).filter(function (item) {
         return !!item && item.id != null;
       });
-      fresh = fresh.filter(function (item) { return !isBlockedTrack(item); });
+      fresh = fresh.filter(function (item) { return !isBlockedTrack(item) && !isBlockedArtistTrack(item); });
 
       let existingIds;
       try {

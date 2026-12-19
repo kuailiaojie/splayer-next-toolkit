@@ -588,9 +588,10 @@ test("电台最新节目：菜单项 id/label/sources 恰为 [plugin]，经 inde
     sources: ["plugin"],
   }]);
   const all = tk.buildMenus();
-  assert.equal(all.length, 8);
+  assert.equal(all.length, 9);
   assert.deepEqual(all[6], { id: MENU.podcastLatest, label: "电台最新节目", sources: ["plugin"] });
   assert.deepEqual(all[7], { id: MENU.stopAfterQueue, label: "开启播完停止" });
+  assert.deepEqual(all[8], { id: MENU.blockArtist, label: "屏蔽这位歌手" });
   assert.deepEqual(all.map((m) => m.label), [
     "复制热门评论",
     "相似歌曲",
@@ -600,11 +601,13 @@ test("电台最新节目：菜单项 id/label/sources 恰为 [plugin]，经 inde
     "歌手热门歌曲",
     "电台最新节目",
     "开启播完停止",
+    "屏蔽这位歌手",
   ]);
   const reg = host._test.registrations[0];
-  assert.equal(reg.menus.length, 8);
+  assert.equal(reg.menus.length, 9);
   assert.deepEqual(reg.menus[6], { id: MENU.podcastLatest, label: "电台最新节目", sources: ["plugin"] });
   assert.deepEqual(reg.menus[7], { id: MENU.stopAfterQueue, label: "开启播完停止" });
+  assert.deepEqual(reg.menus[8], { id: MENU.blockArtist, label: "屏蔽这位歌手" });
 });
 
 test("电台最新节目：点击流程取 limit=10 节目、映射 Track、剔除种子与队列已有并提示实际数量", async () => {

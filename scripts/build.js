@@ -28,6 +28,7 @@ const MODULES = [
   "features/similar-roam.js",
   "features/queue-export.js",
   "features/stop-after-queue.js",
+  "features/block-artist.js",
   "features/podcast-search.js",
   "features/lyric-fallback.js",
   "features/cover-fallback.js",

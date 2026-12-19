@@ -21,7 +21,7 @@ const SETTING = Object.freeze({
   volumeNightRange: "volumeNightRange",
 });
 
-/** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单、歌手热门歌曲、电台最新节目、队列播完停止 */
+/** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单、歌手热门歌曲、电台最新节目、队列播完停止、屏蔽歌手 */
 const MENU = Object.freeze({
   commentCopyHot: "commentCopyHot",
   similarSongs: "similarSongs",
@@ -31,6 +31,7 @@ const MENU = Object.freeze({
   artistHot: "artistHot",
   podcastLatest: "podcastLatest",
   stopAfterQueue: "stopAfterQueue",
+  blockArtist: "blockArtist",
 });
 
 module.exports = {

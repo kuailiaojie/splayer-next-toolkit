@@ -63,7 +63,7 @@ test("host-sim：按真实 loader 规则解析 dist 清单，就绪后注册并�
   assert.equal(reg.settings.some((s) => s.key === "sleepMenuEnabled"), false);
   assert.equal(reg.settings.some((s) => s.key === "historyEnabled"), false);
   assert.equal(reg.settings.some((s) => s.key === "fadeInEnabled"), false);
-  assert.deepEqual(reg.menus.map((m) => m.id), [MENU.commentCopyHot, MENU.similarSongs, MENU.blockTrack, MENU.similarRoam, MENU.copyQueue, MENU.artistHot, MENU.podcastLatest, MENU.stopAfterQueue]);
+  assert.deepEqual(reg.menus.map((m) => m.id), [MENU.commentCopyHot, MENU.similarSongs, MENU.blockTrack, MENU.similarRoam, MENU.copyQueue, MENU.artistHot, MENU.podcastLatest, MENU.stopAfterQueue, MENU.blockArtist]);
   assert.deepEqual(Object.keys(host._test.sources).sort(), ["toolkit-cover", "toolkit-lyric", "toolkit-podcast"]);
   assert.ok(host._test.sources["toolkit-lyric"] && host._test.sources["toolkit-cover"] && host._test.sources["toolkit-podcast"]);
   assert.deepEqual(Array.from(host._test.sources["toolkit-podcast"].actions), ["musicSearch", "musicUrl", "musicLyric"]);

@@ -189,6 +189,7 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 相似歌曲（歌曲菜单项之一，默认显示） | 无（Next 无相似歌曲 / 私人漫游入口，issue #533） | 点击后请求网易云相似歌曲推荐并映射为宿主 Track，通过 `player.addToQueue(tracks, "next")` 插到当前曲之后，去重后最多 20 首；QQ / 酷狗曲目先用宿主 `music.searchOnline` 匹配网易云种子 |
 | 相似漫游（歌曲菜单开关之一，默认关闭） | 无（Next 无漫游 / 相似歌曲连续播放入口，issue #533 仍 open） | 菜单点击切换开关并持久化到插件本地 `storage`（`roamEnabled`），二次 `register` 刷新菜单 label；切歌时用 `player.getQueue({ limit: 1 })` 查队列，当前曲之后剩余 < 5 首才补队：请求相似歌曲、剔除屏蔽名单与队列已有曲目、最多 20 首，通过 `player.addToQueue(fresh, "end")` 追加到队列末尾；后台失败静默，只按 60 秒节流写一次 `log.warn`，不 toast |
 | 屏蔽歌曲（歌曲菜单项之一，默认显示） | 无（Next 没有普通歌曲屏蔽 / 黑名单能力，全仓只有私人 FM 的 `dislikeFmTrack`，`src/core/player/index.ts:1051`） | 菜单点击切换本地屏蔽名单（`storage` key `blocked`，`${source}:${id}`）；未屏蔽 → 加入并提示「已屏蔽这首歌」，已屏蔽 → 移除并提示「已取消屏蔽」；若当前正在播放刚屏蔽的曲目则 `player.next()` + 提示「已跳过不喜欢的歌」；`trackChange` 时自动跳过屏蔽曲（本会话同一首只跳一次，连续自动跳过 3 次后停手） |
+| 屏蔽歌手（歌曲菜单项之一，默认显示，不设 `sources`） | 无（Next 没有按歌手维度的黑名单能力，只有逐曲/私人 FM dislike） | 菜单固定显示「屏蔽这位歌手」（静态 label，不做二次注册刷新）；点击把当前曲所有歌手名归一化（NFKC、去零宽、压缩空白、小写）后写入 `storage` key `blockedArtists`（数组，去重）：未全部屏蔽 → 补齐并提示「已屏蔽该歌手」，该曲全部歌手已在名单中 → 移除该曲全部歌手并提示「已取消屏蔽」；当前曲无歌手名提示「这首歌没有歌手名」；当前播放曲目命中刚屏蔽歌手时立即 `player.next()`；`trackChange` 时按任一歌手命中自动跳过（同曲每会话只跳一次，连续自动跳过 3 次后停手，非命中曲重置计数），提示「已跳过该歌手的歌」；相似歌曲、相似漫游补队、歌手热门歌曲、电台最新节目入队前过滤命中屏蔽歌手的曲目；不改变既有 `blocked` 键与屏蔽歌曲行为 |
 | 播客搜索（网易云电台，插件搜索源，无开关） | 无（Next 无电台/播客路由、页面与 `dj_*` 模块；搜索页有插件源渲染扩展点） | 注册独立源 `toolkit-podcast`（`musicSearch` / `musicUrl` / `musicLyric`）：搜网易云电台（`type=1009`）→ 并行取每电台最新 2 期（并发 ≤ 5）→ 候选映射为歌曲形态（id=`mainSong.id`、name=节目名、singer=主播/电台、album=电台、cover 转 https）→ 播放走 `api.call("netease","song_url")`（五档 quality 映射 hires/lossless/exhigh/higher/standard）、歌词走 `api.call("netease","lyric")`；每页请求数 1 次搜索 + 电台数 次 byradio，翻页不缓存 |
 | 歌词补全（设置，默认开） | 无（Next 只有内置来源，缺失时不联网补全） | 注册 `musicSearch/musicLyric` 源，仅在内置来源未命中时兜底（LRCLIB，优先同步歌词） |
 | 封面补全（设置，默认开） | 无（Next 无封面时不会自动匹配） | 注册 `musicSearch/musicPic` 源（iTunes Search，主区服 + 台湾/美国回退，600x600） |
@@ -196,7 +197,17 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 夜间降低音量上限 / 夜间时段（2 个设置） | 无 | 同属音量限制 |
 | 评论全屏设置项 | 无 | 见上 |
 
-插件 v2.4.0 共 7 个设置项（未新增）、8 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游、复制队列歌单、歌手热门歌曲、电台最新节目、队列播完停止）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口与电台最新节目 byradio）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`、`player.getStatus`、`player.setPlayMode`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、歌手热门歌曲 `artists`、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离），不新增设置项。
+插件 v2.4.0 共 7 个设置项（未新增）、9 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游、复制队列歌单、歌手热门歌曲、电台最新节目、队列播完停止、屏蔽歌手）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口与电台最新节目 byradio）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`、`player.getStatus`、`player.setPlayMode`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、歌手热门歌曲 `artists`、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离：`blocked` / `blockedArtists` / `roamEnabled` / `stopAfterQueue` / `stopAfterQueueOriginal`），不新增设置项。
+
+### v2.4.0 风险与已知限制（屏蔽歌手）
+
+- **静态菜单文案**：固定显示「屏蔽这位歌手」，不随名单或当前曲目变化；点击承担屏蔽 / 取消屏蔽切换，不依赖二次 `register` 刷新 label。
+- **归一化范围有限**：仅 NFKC、去零宽字符、压缩空白与小写；不做繁简转换、译名合并、标点/括号去除，因此繁简/译名/标点差异会被视为不同歌手；名单内非字符串项忽略。storage 损坏、为空或读取失败时按空名单降级（读取失败记一次 `log.warn`）。
+- **多歌手语义**：点击屏蔽会把当前曲全部歌手加入名单；只有全部歌手都已在名单中时再次点击才是取消屏蔽（移除该曲全部歌手）；任一歌手命中即视为屏蔽命中，可能跳过/过滤合唱曲目。
+- **过滤范围与截断**：相似歌曲、相似漫游补队、歌手热门歌曲、电台最新节目入队过滤被屏蔽歌手曲目；相似歌曲 / 热门歌曲 / 最新节目沿用既有上限先截取后过滤，结果可能少于 20 首 / 10 期。队列内已有曲目或手动播放依赖 `trackChange` 自动跳过（每首每会话只跳一次，连续 3 次后停手）。
+- **当前曲立即跳过**：屏蔽时通过 `player.getNowPlaying()` 判断当前曲是否命中刚加入的歌手；失败或无当前曲时仅提示已屏蔽不切歌（失败记一次 `log.warn`）。
+- **既有行为不变**：不改动 `blacklist.js` 与 `blocked` 键；新 storage 键为 `blockedArtists`。
+- **真机未逐项点验**：屏蔽歌手由假宿主单元测试与 dist 集成测试覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。
 
 ### v2.4.0 风险与已知限制（队列播完停止）
 

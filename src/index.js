@@ -3,7 +3,7 @@
 /**
  * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
  * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
- * 屏蔽歌曲、复制队列歌单、歌手热门歌曲、队列播完停止、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+ * 屏蔽歌曲、屏蔽歌手、复制队列歌单、歌手热门歌曲、队列播完停止、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
  */
 const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = require("./core/constants");
 const { createVolumeLimiter } = require("./features/volume-limiter");
@@ -13,6 +13,7 @@ const { createCoverFallback } = require("./features/cover-fallback");
 const { createCommentFullscreen } = require("./features/comment-fullscreen");
 const { createSimilarSongs } = require("./features/similar-songs");
 const { createBlacklist } = require("./features/blacklist");
+const { createBlockArtist } = require("./features/block-artist");
 const { createSimilarRoam } = require("./features/similar-roam");
 const { createPodcastSearch } = require("./features/podcast-search");
 const { createQueueExport } = require("./features/queue-export");
@@ -92,19 +93,20 @@ function createToolkit(ctx) {
   const comments = createCommentTools(context);
   const lyric = createLyricFallback(context);
   const cover = createCoverFallback(context);
-  const podcast = createPodcastSearch(context);
-  const similar = createSimilarSongs(context);
+  const blockArtist = createBlockArtist(context);
+  const podcast = createPodcastSearch(context, { blockArtist: blockArtist });
+  const similar = createSimilarSongs(context, { blockArtist: blockArtist });
   const fullscreen = createCommentFullscreen(context, {
     transport: ctx.commentFullscreenTransport,
   });
 
   const blacklist = createBlacklist(context);
   const queueExport = createQueueExport(context);
-  const artistHot = createArtistHot(context);
+  const artistHot = createArtistHot(context, { blockArtist: blockArtist });
   let roam = null;
   let stopAfterQueue = null;
 
-  /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目 + 队列播完停止（共 8 项） */
+  /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目 + 队列播完停止 + 屏蔽歌手（共 9 项） */
   function buildMenus() {
     return comments.menus()
       .concat(similar.menus())
@@ -113,7 +115,8 @@ function createToolkit(ctx) {
       .concat(queueExport.menus())
       .concat(artistHot.menus())
       .concat(podcast.menus())
-      .concat(stopAfterQueue.menus());
+      .concat(stopAfterQueue.menus())
+      .concat(blockArtist.menus());
   }
 
   /** 汇总元数据扩展源 */
@@ -133,7 +136,7 @@ function createToolkit(ctx) {
   }
 
   context.reRegister = registerAll;
-  roam = createSimilarRoam(context, { similar: similar, blacklist: blacklist });
+  roam = createSimilarRoam(context, { similar: similar, blacklist: blacklist, blockArtist: blockArtist });
   stopAfterQueue = createStopAfterQueue(context, { reRegister: registerAll });
 
   async function onMenuClick(req) {
@@ -154,7 +157,9 @@ function createToolkit(ctx) {
     const podcastRes = await podcast.onMenuClick(menuId, track);
     if (podcastRes) return podcastRes;
     const stopRes = await stopAfterQueue.onMenuClick(menuId, track);
-    return stopRes || {};
+    if (stopRes) return stopRes;
+    const blockArtistRes = await blockArtist.onMenuClick(menuId, track);
+    return blockArtistRes || {};
   }
 
   function onSettingChange(key, value) {
@@ -184,15 +189,20 @@ function createToolkit(ctx) {
     roam.start();
     stopAfterQueue.start();
 
-    // 唯一 trackChange 订阅点：先限流，再屏蔽（跳过的曲目不再触发漫游补队），再漫游，最后队列播完停止（与是否跳过无关）
+    // 唯一 trackChange 订阅点：先限流，再屏蔽歌曲 / 屏蔽歌手（跳过的曲目不再触发漫游补队），再漫游，最后队列播完停止（与是否跳过无关）
     splayer.player.on("trackChange", function (data) {
       limiter.onTrackChange(data);
       const track = data && data.track;
       function dispatch() {
         const blocked = blacklist.onTrackChange(track);
+        let skipped = !!(blocked && blocked.skipped);
+        if (!skipped) {
+          const artistSkipped = blockArtist.onTrackChange(track);
+          if (artistSkipped && artistSkipped.skipped) skipped = true;
+        }
         const pending = [];
-        if (!(blocked && blocked.skipped)) {
-          const roamResult = roam.onTrackChange(track, blocked);
+        if (!skipped) {
+          const roamResult = roam.onTrackChange(track, { skipped: false });
           if (roamResult && typeof roamResult.then === "function") pending.push(roamResult);
         }
         const stopResult = stopAfterQueue.onTrackChange(track);
@@ -200,7 +210,7 @@ function createToolkit(ctx) {
         if (!pending.length) return null;
         return pending.length === 1 ? pending[0] : Promise.all(pending);
       }
-      if (blacklist.isReady() && roam.isReady()) {
+      if (blacklist.isReady() && blockArtist.isReady() && roam.isReady()) {
         const result = dispatch();
         if (result && typeof result.catch === "function") {
           result.catch(function (error) {
@@ -209,7 +219,7 @@ function createToolkit(ctx) {
         }
         return;
       }
-      Promise.all([blacklist.ready(), roam.ready()]).then(dispatch).catch(function (error) {
+      Promise.all([blacklist.ready(), blockArtist.ready(), roam.ready()]).then(dispatch).catch(function (error) {
         try { splayer.log.warn("[toolkit] trackChange handler failed", error); } catch (_) {}
       });
     });
@@ -257,6 +267,7 @@ function createToolkit(ctx) {
     podcast: podcast,
     similar: similar,
     blacklist: blacklist,
+    blockArtist: blockArtist,
     roam: roam,
     queueExport: queueExport,
     artistHot: artistHot,

@@ -37,7 +37,7 @@ test("复制队列歌单：菜单项 id/label 正确且不设 sources，排在�
   assert.equal(Object.prototype.hasOwnProperty.call(menus[0], "sources"), false);
 
   const all = tk.buildMenus();
-  assert.equal(all.length, 8);
+  assert.equal(all.length, 9);
   assert.equal(all[4].id, MENU.copyQueue);
   assert.equal(all[4].label, "复制队列歌单");
   assert.equal(all[4].sources, undefined);
@@ -45,6 +45,7 @@ test("复制队列歌单：菜单项 id/label 正确且不设 sources，排在�
   assert.equal(all[5].id, MENU.artistHot);
   assert.equal(all[6].id, MENU.podcastLatest);
   assert.equal(all[7].id, MENU.stopAfterQueue);
+  assert.equal(all[8].id, MENU.blockArtist);
   assert.equal(MENU.copyQueue, "copyQueue");
 });
 

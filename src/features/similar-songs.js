@@ -161,8 +161,27 @@ function buildSimiBody(songId) {
   return "songid=" + encodeURIComponent(String(songId)) + "&limit=20&offset=0";
 }
 
-function createSimilarSongs(ctx) {
+function createSimilarSongs(ctx, deps) {
   const splayer = ctx.splayer;
+  const blockArtist = deps && deps.blockArtist ? deps.blockArtist : null;
+
+  async function awaitBlockArtistReady() {
+    if (!blockArtist || typeof blockArtist.ready !== "function") return;
+    try {
+      await blockArtist.ready();
+    } catch (_) {
+      /* 加载失败已在屏蔽歌手模块记录 */
+    }
+  }
+
+  function isBlockedArtistTrack(track) {
+    if (!blockArtist || typeof blockArtist.isBlocked !== "function") return false;
+    try {
+      return blockArtist.isBlocked(track) === true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function menus() {
     return [{
@@ -229,10 +248,13 @@ function createSimilarSongs(ctx) {
       return { toast: "这首歌不支持" };
     }
     try {
+      await awaitBlockArtistReady();
       const seedId = await resolveSeedId(track);
       if (!seedId) return { toast: "没找到相似歌曲" };
       const songs = await collectSimilarSongs(seedId);
-      const tracks = songs.map(mapSongToTrack);
+      const mapped = songs.map(mapSongToTrack);
+      if (!mapped.length) return { toast: "没找到相似歌曲" };
+      const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
       if (!tracks.length) return { toast: "没找到相似歌曲" };
 
       // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
