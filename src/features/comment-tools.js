@@ -9,12 +9,23 @@
  */
 const { MENU } = require("../core/constants");
 const { artistsText } = require("../core/track");
+const { createSingleFlight } = require("../core/single-flight");
 
 const MAX_COMMENTS = 20;
 const MAX_TEXT_LENGTH = 500;
 
 function createCommentTools(ctx) {
   const splayer = ctx.splayer;
+  const single = createSingleFlight();
+
+  function warn(message, error) {
+    try {
+      if (error === undefined) splayer.log.warn(message);
+      else splayer.log.warn(message, error);
+    } catch (_) {
+      /* 忽略日志失败 */
+    }
+  }
 
   function menus() {
     return [{ id: MENU.commentCopyHot, label: "复制热门评论" }];
@@ -45,48 +56,63 @@ function createCommentTools(ctx) {
     return text.length > MAX_TEXT_LENGTH ? text.slice(0, MAX_TEXT_LENGTH) + "…" : text;
   }
 
+  function asList() {
+    for (let i = 0; i < arguments.length; i += 1) {
+      if (Array.isArray(arguments[i])) return arguments[i];
+    }
+    return [];
+  }
+
+  function toLikedCount(value) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() !== "") {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return null;
+  }
+
   /** 宿主 api.call 的返回包装：netease 为 { ok, status, body }，QQ/酷狗为 { ok, data } */
   function normalizeComments(source, res) {
     if (!res || res.ok === false) return [];
     if (source === "netease") {
       const body = res.body || {};
-      const list = body.hotComments || body.comments || (body.data && body.data.comments) || [];
+      const list = asList(body.hotComments, body.comments, body.data && body.data.comments);
       return list.map(function (item) {
         return {
           userName: cleanText(item && item.user && item.user.nickname) || "匿名用户",
           text: cleanText(item && item.content),
-          likedCount: item && Number.isFinite(item.likedCount) ? item.likedCount : null,
+          likedCount: toLikedCount(item && item.likedCount),
         };
-      }).filter(function (item) { return item.text; });
+      }).filter(function (item) { return item.text; }).slice(0, MAX_COMMENTS);
     }
     if (source === "qqmusic") {
       const body = res.data || {};
-      const list = body.comments || [];
+      const list = asList(body.comments);
       return list.map(function (item) {
         return {
           userName: cleanText(item && item.Nick) || "匿名用户",
           text: cleanText(item && item.Content),
-          likedCount: item && Number.isFinite(item.PraiseNum) ? item.PraiseNum : null,
+          likedCount: toLikedCount(item && item.PraiseNum),
         };
-      }).filter(function (item) { return item.text; });
+      }).filter(function (item) { return item.text; }).slice(0, MAX_COMMENTS);
     }
     if (source === "kugou") {
       const body = res.data || {};
-      const list = (body.data && body.data.list) || body.list || [];
+      const list = asList(body.data && body.data.list, body.list);
       return list.map(function (item) {
-        const liked = item && item.like && item.like.count;
         return {
           userName: cleanText(item && item.user_name) || "匿名用户",
           text: cleanText(item && item.content),
-          likedCount: Number.isFinite(liked) ? liked : null,
+          likedCount: toLikedCount(item && item.like && item.like.count),
         };
-      }).filter(function (item) { return item.text; });
+      }).filter(function (item) { return item.text; }).slice(0, MAX_COMMENTS);
     }
     return [];
   }
 
   function formatComments(track, comments) {
-    const title = (track && track.title) || "未知歌曲";
+    const title = cleanText(track && track.title) || "未知歌曲";
     const artists = artistsText(track);
     const lines = ["《" + title + "》" + (artists ? " - " + artists : "") + " 热门评论"];
     comments.slice(0, MAX_COMMENTS).forEach(function (item, index) {
@@ -113,20 +139,22 @@ function createCommentTools(ctx) {
     if (!track || !platformId(track)) {
       return { toast: "这首歌不支持查看评论" };
     }
-    try {
-      const result = await fetchHotComments(track);
-      if (!result.ok) {
-        if (result.reason === "unsupported") return { toast: "这首歌不支持查看评论" };
-        splayer.log.warn("[toolkit] comments: api failed", result.error || result.reason);
+    return single.run(async function () {
+      try {
+        const result = await fetchHotComments(track);
+        if (!result.ok) {
+          if (result.reason === "unsupported") return { toast: "这首歌不支持查看评论" };
+          warn("[toolkit] comments: api failed", result.error || result.reason);
+          return { toast: "获取评论失败" };
+        }
+        if (!result.comments.length) return { toast: "这首歌暂无热门评论" };
+        const text = formatComments(track, result.comments);
+        return { copyText: text, toast: "已复制 " + result.comments.length + " 条热门评论" };
+      } catch (error) {
+        warn("[toolkit] comments: fetch failed", error);
         return { toast: "获取评论失败" };
       }
-      if (!result.comments.length) return { toast: "这首歌暂无热门评论" };
-      const text = formatComments(track, result.comments);
-      return { copyText: text, toast: "已复制 " + result.comments.length + " 条热门评论" };
-    } catch (error) {
-      splayer.log.warn("[toolkit] comments: fetch failed", error);
-      return { toast: "获取评论失败" };
-    }
+    });
   }
 
   return { menus, onMenuClick, fetchHotComments, normalizeComments, formatComments, platformId, MAX_COMMENTS };

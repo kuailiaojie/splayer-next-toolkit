@@ -142,29 +142,43 @@ function createToolkit(ctx) {
   roam = createSimilarRoam(context, { similar: similar, blacklist: blacklist, blockArtist: blockArtist });
   stopAfterQueue = createStopAfterQueue(context, { reRegister: registerAll });
 
+  function logWarn(message, error) {
+    try {
+      if (error === undefined) splayer.log.warn(message);
+      else splayer.log.warn(message, error);
+    } catch (_) {
+      /* 忽略日志失败 */
+    }
+  }
+
   async function onMenuClick(req) {
-    const menuId = req && req.menuId;
-    const track = (req && req.track) || null;
-    const res = await comments.onMenuClick(menuId, track);
-    if (res) return res;
-    const similarRes = await similar.onMenuClick(menuId, track);
-    if (similarRes) return similarRes;
-    const blacklistRes = await blacklist.onMenuClick(menuId, track);
-    if (blacklistRes) return blacklistRes;
-    const roamRes = await roam.onMenuClick(menuId, track);
-    if (roamRes) return roamRes;
-    const queueRes = await queueExport.onMenuClick(menuId, track);
-    if (queueRes) return queueRes;
-    const artistHotRes = await artistHot.onMenuClick(menuId, track);
-    if (artistHotRes) return artistHotRes;
-    const podcastRes = await podcast.onMenuClick(menuId, track);
-    if (podcastRes) return podcastRes;
-    const stopRes = await stopAfterQueue.onMenuClick(menuId, track);
-    if (stopRes) return stopRes;
-    const blockArtistRes = await blockArtist.onMenuClick(menuId, track);
-    if (blockArtistRes) return blockArtistRes;
-    const clearBlockedRes = await clearBlocked.onMenuClick(menuId, track);
-    return clearBlockedRes || {};
+    try {
+      const menuId = req && req.menuId;
+      const track = (req && req.track) || null;
+      const res = await comments.onMenuClick(menuId, track);
+      if (res) return res;
+      const similarRes = await similar.onMenuClick(menuId, track);
+      if (similarRes) return similarRes;
+      const blacklistRes = await blacklist.onMenuClick(menuId, track);
+      if (blacklistRes) return blacklistRes;
+      const roamRes = await roam.onMenuClick(menuId, track);
+      if (roamRes) return roamRes;
+      const queueRes = await queueExport.onMenuClick(menuId, track);
+      if (queueRes) return queueRes;
+      const artistHotRes = await artistHot.onMenuClick(menuId, track);
+      if (artistHotRes) return artistHotRes;
+      const podcastRes = await podcast.onMenuClick(menuId, track);
+      if (podcastRes) return podcastRes;
+      const stopRes = await stopAfterQueue.onMenuClick(menuId, track);
+      if (stopRes) return stopRes;
+      const blockArtistRes = await blockArtist.onMenuClick(menuId, track);
+      if (blockArtistRes) return blockArtistRes;
+      const clearBlockedRes = await clearBlocked.onMenuClick(menuId, track);
+      return clearBlockedRes || {};
+    } catch (error) {
+      logWarn("[toolkit] menu click failed", error);
+      return { toast: "操作失败" };
+    }
   }
 
   function onSettingChange(key, value) {
@@ -183,7 +197,11 @@ function createToolkit(ctx) {
     }
   }
 
+  let started = false;
+
   function start() {
+    if (started) return;
+    started = true;
     registerAll();
     Object.keys(SETTING).forEach(function (name) {
       splayer.onSettingChange(SETTING[name], function (value) {
@@ -237,7 +255,8 @@ function createToolkit(ctx) {
       const source = req && req.source;
       if (source === podcast.SOURCE_KEY) return podcast.onMusicSearch(req);
       if (source === cover.SOURCE_KEY) return cover.onMusicSearch(req);
-      return lyric.onMusicSearch(req);
+      if (source === lyric.SOURCE_KEY) return lyric.onMusicSearch(req);
+      return { list: [] };
     });
     splayer.on("musicUrl", function (req) {
       const source = req && req.source;
@@ -250,7 +269,11 @@ function createToolkit(ctx) {
       if (source === lyric.SOURCE_KEY) return lyric.onMusicLyric(req);
       return { lyric: "" };
     });
-    splayer.on("musicPic", function (req) { return cover.onMusicPic(req); });
+    splayer.on("musicPic", function (req) {
+      const source = req && req.source;
+      if (source === cover.SOURCE_KEY) return cover.onMusicPic(req);
+      return { url: "" };
+    });
 
     limiter.enforce();
     fullscreen.start();

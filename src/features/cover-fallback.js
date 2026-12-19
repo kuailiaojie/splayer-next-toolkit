@@ -29,6 +29,15 @@ function createCoverFallback(ctx) {
     return splayer.getSetting(SETTING.coverEnabled) !== false;
   }
 
+  function warn(message, error) {
+    try {
+      if (error === undefined) splayer.log.warn(message);
+      else splayer.log.warn(message, error);
+    } catch (_) {
+      /* 忽略日志失败 */
+    }
+  }
+
   /** 把 100x100 的 artworkUrl 放大为 600x600 */
   function enlarge(url) {
     return String(url || "").replace(/\/\d+x\d+bb\./, "/600x600bb.");
@@ -54,7 +63,7 @@ function createCoverFallback(ctx) {
       responseType: "json",
       timeout: 10000,
     });
-    if (response.status < 200 || response.status >= 300) throw new Error("itunes http " + response.status);
+    if (!response || response.status < 200 || response.status >= 300) throw new Error("itunes http " + (response && response.status));
     const body = response.body || {};
     return Array.isArray(body.results) ? body.results : [];
   }
@@ -66,7 +75,7 @@ function createCoverFallback(ctx) {
       responseType: "json",
       timeout: 10000,
     });
-    if (response.status < 200 || response.status >= 300) throw new Error("itunes lookup http " + response.status);
+    if (!response || response.status < 200 || response.status >= 300) throw new Error("itunes lookup http " + (response && response.status));
     const body = response.body || {};
     return Array.isArray(body.results) ? body.results : [];
   }
@@ -147,8 +156,8 @@ function createCoverFallback(ctx) {
   async function onMusicSearch(req) {
     if (!enabled()) return { list: [] };
     const keyword = String((req && req.keyword) || "").trim();
-    const page = Math.max(1, Number(req && req.page) || 1);
-    const limit = Math.min(50, Math.max(1, Number(req && req.limit) || 20));
+    const page = Math.max(1, Math.floor(Number(req && req.page) || 1));
+    const limit = Math.min(50, Math.max(1, Math.floor(Number(req && req.limit) || 20)));
     if (!keyword) return { list: [] };
 
     const primary = primaryCountry();
@@ -156,7 +165,7 @@ function createCoverFallback(ctx) {
     try {
       primaryResults = await itunesSearch(primary, keyword);
     } catch (error) {
-      splayer.log.warn("[toolkit] cover: search failed", error);
+      warn("[toolkit] cover: search failed", error);
       return { list: [] };
     }
     const primaryEntries = evaluate(primaryResults, keyword, primary);
@@ -172,7 +181,7 @@ function createCoverFallback(ctx) {
       try {
         altEntries = evaluate(await itunesSearch(alt, keyword), keyword, alt);
       } catch (error) {
-        splayer.log.warn("[toolkit] cover: fallback search failed", error);
+        warn("[toolkit] cover: fallback search failed", error);
       }
     }
     const groups = altEntries ? [altEntries, primaryEntries] : [primaryEntries];
@@ -201,7 +210,7 @@ function createCoverFallback(ctx) {
       const hit = items[0];
       return { url: hit && hit.artworkUrl100 ? enlarge(hit.artworkUrl100) : "" };
     } catch (error) {
-      splayer.log.warn("[toolkit] cover: lookup failed", error);
+      warn("[toolkit] cover: lookup failed", error);
       return { url: "" };
     }
   }

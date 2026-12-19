@@ -9,7 +9,7 @@
 function artistsText(track) {
   if (!track || !Array.isArray(track.artists)) return "";
   return track.artists
-    .map(function (a) { return a && a.name; })
+    .map(function (a) { return a && a.name ? String(a.name).trim() : ""; })
     .filter(Boolean)
     .join(" / ");
 }

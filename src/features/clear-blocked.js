@@ -9,14 +9,28 @@
  * 用到的宿主方法：storage(1, 无权限)、register.menus(2, ui)、on("menuClick")(2, ui)。
  */
 const { MENU } = require("../core/constants");
+const { createSingleFlight } = require("../core/single-flight");
 
 const EMPTY_TOAST = "屏蔽名单是空的";
 const CLEARED_TOAST = "已清空屏蔽名单";
 const FAILED_TOAST = "清空屏蔽名单失败";
 
 function createClearBlocked(ctx, deps) {
+  const splayer = ctx && ctx.splayer ? ctx.splayer : null;
   const blacklist = deps && deps.blacklist;
   const blockArtist = deps && deps.blockArtist;
+  const single = createSingleFlight();
+
+  function warn(message, error) {
+    try {
+      if (splayer && splayer.log) {
+        if (error === undefined) splayer.log.warn(message);
+        else splayer.log.warn(message, error);
+      }
+    } catch (_) {
+      /* 忽略日志失败 */
+    }
+  }
 
   function menus() {
     return [{
@@ -40,15 +54,33 @@ function createClearBlocked(ctx, deps) {
 
   async function onMenuClick(menuId) {
     if (menuId !== MENU.clearBlocked) return null;
-    await waitReady();
-    if (!hasAnyBlocked()) return { toast: EMPTY_TOAST };
+    return single.run(async function () {
+      try {
+        await waitReady();
+        if (!hasAnyBlocked()) return { toast: EMPTY_TOAST };
 
-    // 两项逐键清空：各自清内存名单并写回对应的 storage 键（空数组），其它键不动。
-    const results = [];
-    if (blacklist && typeof blacklist.clear === "function") results.push(await blacklist.clear());
-    if (blockArtist && typeof blockArtist.clear === "function") results.push(await blockArtist.clear());
-    const ok = results.length > 0 && results.every(function (value) { return value !== false; });
-    return { toast: ok ? CLEARED_TOAST : FAILED_TOAST };
+        // 两项逐键清空：各自清内存名单并写回对应的 storage 键（空数组），其它键不动。
+        let attempted = 0;
+        let ok = true;
+        const targets = [blacklist, blockArtist];
+        for (let i = 0; i < targets.length; i += 1) {
+          const target = targets[i];
+          if (!target || typeof target.clear !== "function") continue;
+          attempted += 1;
+          try {
+            const result = await target.clear();
+            if (result === false) ok = false;
+          } catch (error) {
+            ok = false;
+            warn("[toolkit] clear blocked: clear failed", error);
+          }
+        }
+        return { toast: attempted > 0 && ok ? CLEARED_TOAST : FAILED_TOAST };
+      } catch (error) {
+        warn("[toolkit] clear blocked: failed", error);
+        return { toast: FAILED_TOAST };
+      }
+    });
   }
 
   return {

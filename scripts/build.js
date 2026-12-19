@@ -20,6 +20,7 @@ const MODULES = [
   "core/constants.js",
   "core/text.js",
   "core/track.js",
+  "core/single-flight.js",
   "features/volume-limiter.js",
   "features/comment-tools.js",
   "features/similar-songs.js",
@@ -37,7 +38,7 @@ const MODULES = [
   "index.js",
 ];
 
-/** 实际用到的权限：network(request)、control(播放控制/状态查询)、ui(菜单/notify)、api(评论热门接口 api.call) */
+/** 实际用到的权限：network(request / searchOnline)、control(播放控制/状态查询/队列)、ui(菜单/notify)、api(评论热门、歌手热门与播客 song_url/lyric 的 api.call) */
 const GRANT = ["network", "control", "ui", "api"];
 
 function manifest() {
@@ -46,7 +47,7 @@ function manifest() {
     " * @name SPlayer Next Toolkit",
     " * @id " + PLUGIN_ID,
     " * @version " + PLUGIN_VERSION,
-    " * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词与封面缺失时联网补全、音量上限与夜间限制",
+    " * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、复制队列歌单、相似歌曲与漫游、屏蔽歌曲与歌手、清空屏蔽、歌手热门歌曲、电台最新节目、队列播完停止、播客搜索、歌词封面补全与音量限制",
     " * @author kxin",
     " * @homepage https://github.com/kuailiaojie/splayer-next-toolkit",
     " * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js",

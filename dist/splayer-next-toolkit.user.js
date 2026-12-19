@@ -2,7 +2,7 @@
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
  * @version 2.4.0
- * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词与封面缺失时联网补全、音量上限与夜间限制
+ * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、复制队列歌单、相似歌曲与漫游、屏蔽歌曲与歌手、清空屏蔽、歌手热门歌曲、电台最新节目、队列播完停止、播客搜索、歌词封面补全与音量限制
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
@@ -97,9 +97,15 @@
      * 也兼容用户手动输入里带 “ - ” 或多空格的写法。
      */
 
-    /** 小写、去括号内容、去标点、压缩空白 */
+    /** NFKC 归一化（全角转半角）、小写、去括号内容、去标点、压缩空白 */
     function normalize(text) {
-      return String(text || "")
+      let value = String(text || "");
+      try {
+        value = value.normalize("NFKC");
+      } catch (_) {
+        /* 环境不支持 normalize 时按原串处理 */
+      }
+      return value
         .toLowerCase()
         .replace(/[（(].*?[)）]/g, "")
         .replace(/\s*[-–—~]\s*/g, " ")
@@ -196,12 +202,51 @@
     function artistsText(track) {
       if (!track || !Array.isArray(track.artists)) return "";
       return track.artists
-        .map(function (a) { return a && a.name; })
+        .map(function (a) { return a && a.name ? String(a.name).trim() : ""; })
         .filter(Boolean)
         .join(" / ");
     }
 
     module.exports = { artistsText };
+
+  });
+  // ---- core/single-flight.js ----
+  __define("core/single-flight.js", function (module, exports, __load) {
+    "use strict";
+
+    /**
+     * 单飞工具：同一菜单项 / 同一异步流程被并发触发时复用同一个在途 Promise，
+     * 避免快速连点造成的重复网络请求、重复入队或开关状态来回翻转。
+     * 任务结束后自动释放；无论成功或失败，下一次调用都会重新执行。
+     */
+    function createSingleFlight() {
+      let active = null;
+
+      function run(task) {
+        if (active) return active;
+        active = Promise.resolve()
+          .then(task)
+          .then(
+            function (value) {
+              active = null;
+              return value;
+            },
+            function (error) {
+              active = null;
+              throw error;
+            },
+          );
+        return active;
+      }
+
+      function isRunning() {
+        return active !== null;
+      }
+
+      return { run: run, isRunning: isRunning };
+    }
+
+    module.exports = { createSingleFlight };
 
   });
   // ---- features/volume-limiter.js ----
@@ -222,19 +267,34 @@
     
     const DEFAULT_RANGE = "23:00-07:00";
     const NIGHT_RATIO = 0.5;
+    const MIN_PERCENT = 10;
+    const MAX_PERCENT = 100;
     
     function createVolumeLimiter(ctx) {
       const splayer = ctx.splayer;
       const state = { lastApplied: null };
+      let enforceChain = Promise.resolve();
     
       function enabled() {
         return splayer.getSetting(SETTING.volumeEnabled) === true;
       }
     
-      /** 读取百分比设置并转为 0~1 */
+      function warn(message, error) {
+        try {
+          if (error === undefined) splayer.log.warn(message);
+          else splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+    
+      /** 读取百分比设置并转为 0~1；非法/空值回退默认值，并按设置范围 10–100 夹取 */
       function readPercent(key, fallbackPercent) {
-        const raw = Number(splayer.getSetting(key));
-        const percent = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : fallbackPercent;
+        const rawValue = splayer.getSetting(key);
+        if (rawValue === null || rawValue === undefined || rawValue === "") return fallbackPercent / 100;
+        const raw = Number(rawValue);
+        if (!Number.isFinite(raw)) return fallbackPercent / 100;
+        const percent = Math.max(MIN_PERCENT, Math.min(MAX_PERCENT, raw));
         return percent / 100;
       }
     
@@ -267,7 +327,7 @@
     
       /** 当前生效的上限音量（0~1）及原因 */
       function currentCap(now) {
-        const date = now ? new Date(now) : new Date();
+        const date = now === undefined || now === null ? new Date() : new Date(now);
         const dayCap = readPercent(SETTING.volumeMax, 80);
         if (splayer.getSetting(SETTING.volumeNightEnabled) === true) {
           const range = parseRange(splayer.getSetting(SETTING.volumeNightRange));
@@ -289,39 +349,63 @@
         return Math.min(volume, currentCap().cap);
       }
     
-      /** 读取当前音量并在超限时压回上限；返回是否做了调整 */
-      async function enforce() {
+      async function doEnforce() {
         if (!enabled()) return null;
         let status;
         try {
           status = await splayer.player.getStatus();
         } catch (error) {
-          splayer.log.warn("[toolkit] volume: getStatus failed", error);
+          warn("[toolkit] volume: getStatus failed", error);
           return null;
         }
-        const volume = Number(status.volume);
+        if (!enabled()) return null;
+        const volume = Number(status && status.volume);
         if (!Number.isFinite(volume)) return null;
         const { cap, reason } = currentCap();
         if (volume > cap + 1e-6) {
-          splayer.player.setVolume(cap);
+          try {
+            await splayer.player.setVolume(cap);
+          } catch (error) {
+            warn("[toolkit] volume: setVolume failed", error);
+            return null;
+          }
           state.lastApplied = { from: volume, to: cap, reason };
-          splayer.log.info("[toolkit] volume: limited", volume, "->", cap, reason);
+          try {
+            splayer.log.info("[toolkit] volume: limited", volume, "->", cap, reason);
+          } catch (_) {
+            /* 忽略日志失败 */
+          }
           return state.lastApplied;
         }
         return null;
       }
     
+      /** 串行执行并读取当前音量，超限时压回上限；返回是否做了调整（永不 reject） */
+      function enforce() {
+        function safeRun() {
+          return doEnforce().catch(function (error) {
+            warn("[toolkit] volume: enforce failed", error);
+            return null;
+          });
+        }
+        const run = enforceChain.then(safeRun, safeRun);
+        enforceChain = run.then(function () {}, function () {});
+        return run;
+      }
+    
       function onTrackChange(payload) {
-        if (payload && payload.track) enforce();
+        if (payload && payload.track) return enforce();
+        return Promise.resolve(null);
       }
     
       function onPlayStateChange(payload) {
-        if (payload && payload.state === "playing") enforce();
+        if (payload && payload.state === "playing") return enforce();
+        return Promise.resolve(null);
       }
     
       /** 设置变化时立即重新应用（例如刚把上限调低） */
       function onSettingChange() {
-        enforce();
+        return enforce();
       }
     
       function describe(now) {
@@ -348,12 +432,23 @@
      */
     const { MENU } = __load("../core/constants");
     const { artistsText } = __load("../core/track");
+    const { createSingleFlight } = __load("../core/single-flight");
 
     const MAX_COMMENTS = 20;
     const MAX_TEXT_LENGTH = 500;
 
     function createCommentTools(ctx) {
       const splayer = ctx.splayer;
+      const single = createSingleFlight();
+
+      function warn(message, error) {
+        try {
+          if (error === undefined) splayer.log.warn(message);
+          else splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
 
       function menus() {
         return [{ id: MENU.commentCopyHot, label: "复制热门评论" }];
@@ -384,48 +479,63 @@
         return text.length > MAX_TEXT_LENGTH ? text.slice(0, MAX_TEXT_LENGTH) + "…" : text;
       }
 
+      function asList() {
+        for (let i = 0; i < arguments.length; i += 1) {
+          if (Array.isArray(arguments[i])) return arguments[i];
+        }
+        return [];
+      }
+
+      function toLikedCount(value) {
+        if (typeof value === "number" && Number.isFinite(value)) return value;
+        if (typeof value === "string" && value.trim() !== "") {
+          const parsed = Number(value);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        return null;
+      }
+
       /** 宿主 api.call 的返回包装：netease 为 { ok, status, body }，QQ/酷狗为 { ok, data } */
       function normalizeComments(source, res) {
         if (!res || res.ok === false) return [];
         if (source === "netease") {
           const body = res.body || {};
-          const list = body.hotComments || body.comments || (body.data && body.data.comments) || [];
+          const list = asList(body.hotComments, body.comments, body.data && body.data.comments);
           return list.map(function (item) {
             return {
               userName: cleanText(item && item.user && item.user.nickname) || "匿名用户",
               text: cleanText(item && item.content),
-              likedCount: item && Number.isFinite(item.likedCount) ? item.likedCount : null,
+              likedCount: toLikedCount(item && item.likedCount),
             };
-          }).filter(function (item) { return item.text; });
+          }).filter(function (item) { return item.text; }).slice(0, MAX_COMMENTS);
         }
         if (source === "qqmusic") {
           const body = res.data || {};
-          const list = body.comments || [];
+          const list = asList(body.comments);
           return list.map(function (item) {
             return {
               userName: cleanText(item && item.Nick) || "匿名用户",
               text: cleanText(item && item.Content),
-              likedCount: item && Number.isFinite(item.PraiseNum) ? item.PraiseNum : null,
+              likedCount: toLikedCount(item && item.PraiseNum),
             };
-          }).filter(function (item) { return item.text; });
+          }).filter(function (item) { return item.text; }).slice(0, MAX_COMMENTS);
         }
         if (source === "kugou") {
           const body = res.data || {};
-          const list = (body.data && body.data.list) || body.list || [];
+          const list = asList(body.data && body.data.list, body.list);
           return list.map(function (item) {
-            const liked = item && item.like && item.like.count;
             return {
               userName: cleanText(item && item.user_name) || "匿名用户",
               text: cleanText(item && item.content),
-              likedCount: Number.isFinite(liked) ? liked : null,
+              likedCount: toLikedCount(item && item.like && item.like.count),
             };
-          }).filter(function (item) { return item.text; });
+          }).filter(function (item) { return item.text; }).slice(0, MAX_COMMENTS);
         }
         return [];
       }
 
       function formatComments(track, comments) {
-        const title = (track && track.title) || "未知歌曲";
+        const title = cleanText(track && track.title) || "未知歌曲";
         const artists = artistsText(track);
         const lines = ["《" + title + "》" + (artists ? " - " + artists : "") + " 热门评论"];
         comments.slice(0, MAX_COMMENTS).forEach(function (item, index) {
@@ -452,20 +562,22 @@
         if (!track || !platformId(track)) {
           return { toast: "这首歌不支持查看评论" };
         }
-        try {
-          const result = await fetchHotComments(track);
-          if (!result.ok) {
-            if (result.reason === "unsupported") return { toast: "这首歌不支持查看评论" };
-            splayer.log.warn("[toolkit] comments: api failed", result.error || result.reason);
+        return single.run(async function () {
+          try {
+            const result = await fetchHotComments(track);
+            if (!result.ok) {
+              if (result.reason === "unsupported") return { toast: "这首歌不支持查看评论" };
+              warn("[toolkit] comments: api failed", result.error || result.reason);
+              return { toast: "获取评论失败" };
+            }
+            if (!result.comments.length) return { toast: "这首歌暂无热门评论" };
+            const text = formatComments(track, result.comments);
+            return { copyText: text, toast: "已复制 " + result.comments.length + " 条热门评论" };
+          } catch (error) {
+            warn("[toolkit] comments: fetch failed", error);
             return { toast: "获取评论失败" };
           }
-          if (!result.comments.length) return { toast: "这首歌暂无热门评论" };
-          const text = formatComments(track, result.comments);
-          return { copyText: text, toast: "已复制 " + result.comments.length + " 条热门评论" };
-        } catch (error) {
-          splayer.log.warn("[toolkit] comments: fetch failed", error);
-          return { toast: "获取评论失败" };
-        }
+        });
       }
 
       return { menus, onMenuClick, fetchHotComments, normalizeComments, formatComments, platformId, MAX_COMMENTS };
@@ -489,6 +601,7 @@
     const { MENU } = __load("../core/constants");
     const { titleMatchScore, artistMatchLevel } = __load("../core/text");
     const { artistsText } = __load("../core/track");
+    const { createSingleFlight } = __load("../core/single-flight");
     
     const SIMI_URL = "https://music.163.com/api/discovery/simiSong";
     const SUPPORTED_SOURCES = ["netease", "qqmusic", "kugou"];
@@ -524,7 +637,7 @@
       const mark = item.mark;
       const explicit = mark != null && (mark & EXPLICIT_MARK_BIT) !== 0 ? true : undefined;
       return {
-        id: String(item.id),
+        id: item.id == null ? "" : String(item.id).trim(),
         source: "netease",
         title: item.name || "",
         comment: comment,
@@ -561,8 +674,8 @@
     
       function push(song) {
         if (!song || song.id == null) return;
-        const id = String(song.id);
-        if (id === seed || seen.has(id)) return;
+        const id = String(song.id).trim();
+        if (!id || id === seed || seen.has(id)) return;
         seen.add(id);
         out.push(song);
       }
@@ -642,6 +755,16 @@
     function createSimilarSongs(ctx, deps) {
       const splayer = ctx.splayer;
       const blockArtist = deps && deps.blockArtist ? deps.blockArtist : null;
+      const single = createSingleFlight();
+    
+      function warn(message, error) {
+        try {
+          if (error === undefined) splayer.log.warn(message);
+          else splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
     
       async function awaitBlockArtistReady() {
         if (!blockArtist || typeof blockArtist.ready !== "function") return;
@@ -699,15 +822,20 @@
           if (id === seed || l2Seeds.indexOf(id) !== -1) continue;
           l2Seeds.push(id);
         }
+        let l2Failed = false;
         const l2Groups = await Promise.all(l2Seeds.map(function (id) {
-          return requestSimi(id);
+          return requestSimi(id).catch(function () {
+            l2Failed = true;
+            return [];
+          });
         }));
+        if (l2Failed) warn("[toolkit] similar songs: L2 request failed");
         return mergeSimilarSongs(seedId, l1, l2Groups);
       }
     
       async function resolveSeedId(track) {
         if (track.source === "netease") {
-          return track.id == null ? "" : String(track.id);
+          return track.id == null ? "" : String(track.id).trim();
         }
         const query = buildSeedQuery(track);
         if (!query) return "";
@@ -725,48 +853,50 @@
         if (!track || SUPPORTED_SOURCES.indexOf(track.source) === -1) {
           return { toast: "这首歌不支持" };
         }
-        try {
-          await awaitBlockArtistReady();
-          const seedId = await resolveSeedId(track);
-          if (!seedId) return { toast: "没找到相似歌曲" };
-          const songs = await collectSimilarSongs(seedId);
-          const mapped = songs.map(mapSongToTrack);
-          if (!mapped.length) return { toast: "没找到相似歌曲" };
-          const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
-          if (!tracks.length) return { toast: "没找到相似歌曲" };
-    
-          // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
-          let existingIds = null;
+        return single.run(async function () {
           try {
-            if (splayer.player && typeof splayer.player.getQueue === "function") {
-              const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
-              const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
-              existingIds = queueTracks.map(function (item) {
-                return item && item.id != null ? String(item.id) : "";
-              });
+            await awaitBlockArtistReady();
+            const seedId = await resolveSeedId(track);
+            if (!seedId) return { toast: "没找到相似歌曲" };
+            const songs = await collectSimilarSongs(seedId);
+            const mapped = songs.map(mapSongToTrack);
+            if (!mapped.length) return { toast: "没找到相似歌曲" };
+            const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
+            if (!tracks.length) return { toast: "没找到相似歌曲" };
+    
+            // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+            let existingIds = null;
+            try {
+              if (splayer.player && typeof splayer.player.getQueue === "function") {
+                const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+                const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+                existingIds = queueTracks.map(function (item) {
+                  return item && item.id != null ? String(item.id) : "";
+                });
+              }
+            } catch (error) {
+              existingIds = null;
             }
+    
+            if (existingIds) {
+              const fresh = tracks.filter(function (item) {
+                return existingIds.indexOf(String(item.id)) === -1;
+              });
+              if (!fresh.length) return { toast: "相似歌曲已在队列" };
+              await splayer.player.addToQueue(fresh, "next");
+              return { toast: "已加入 " + fresh.length + " 首相似歌曲" };
+            }
+    
+            // 查队列失败：回退到宿主返回的提交数
+            const result = await splayer.player.addToQueue(tracks, "next");
+            const count = result && typeof result.count === "number" ? result.count : 0;
+            if (count > 0) return { toast: "已加入 " + count + " 首相似歌曲" };
+            return { toast: "相似歌曲已在队列" };
           } catch (error) {
-            existingIds = null;
+            warn("[toolkit] similar songs: failed", error);
+            return { toast: "获取相似歌曲失败" };
           }
-    
-          if (existingIds) {
-            const fresh = tracks.filter(function (item) {
-              return existingIds.indexOf(String(item.id)) === -1;
-            });
-            if (!fresh.length) return { toast: "相似歌曲已在队列" };
-            await splayer.player.addToQueue(fresh, "next");
-            return { toast: "已加入 " + fresh.length + " 首相似歌曲" };
-          }
-    
-          // 查队列失败：回退到宿主返回的提交数
-          const result = await splayer.player.addToQueue(tracks, "next");
-          const count = result && typeof result.count === "number" ? result.count : 0;
-          if (count > 0) return { toast: "已加入 " + count + " 首相似歌曲" };
-          return { toast: "相似歌曲已在队列" };
-        } catch (error) {
-          splayer.log.warn("[toolkit] similar songs: failed", error);
-          return { toast: "获取相似歌曲失败" };
-        }
+        });
       }
     
       return {
@@ -818,6 +948,7 @@
      */
     const { MENU } = __load("../core/constants");
     const { mapSongToTrack } = __load("./similar-songs");
+    const { createSingleFlight } = __load("../core/single-flight");
     
     const SUPPORTED_SOURCES = ["netease"];
     const MAX_TRACKS = 20;
@@ -827,7 +958,10 @@
       const artists = track && Array.isArray(track.artists) ? track.artists : [];
       for (let i = 0; i < artists.length; i++) {
         const artist = artists[i];
-        if (artist && artist.id != null && String(artist.id) !== "") return String(artist.id);
+        if (artist && artist.id != null) {
+          const id = String(artist.id).trim();
+          if (id) return id;
+        }
       }
       return "";
     }
@@ -835,6 +969,7 @@
     function createArtistHot(ctx, deps) {
       const splayer = ctx.splayer;
       const blockArtist = deps && deps.blockArtist ? deps.blockArtist : null;
+      const single = createSingleFlight();
     
       async function awaitBlockArtistReady() {
         if (!blockArtist || typeof blockArtist.ready !== "function") return;
@@ -872,71 +1007,73 @@
     
       async function onMenuClick(menuId, track) {
         if (menuId !== MENU.artistHot) return null;
-        try {
-          if (!track || track.source !== "netease") {
-            return { toast: "这首歌不支持" };
-          }
-          const artistId = pickArtistId(track);
-          if (!artistId) return { toast: "没找到歌手" };
-    
-          let res;
+        return single.run(async function () {
           try {
-            res = await splayer.api.call("netease", "artists", { id: artistId });
-          } catch (error) {
-            warnOnce("[toolkit] artist hot: api failed", error);
-            return { toast: "获取热门歌曲失败" };
-          }
-          if (!res || res.ok === false) {
-            warnOnce("[toolkit] artist hot: api failed", res);
-            return { toast: "获取热门歌曲失败" };
-          }
-    
-          const body = res.body || {};
-          const hotSongs = Array.isArray(body.hotSongs) ? body.hotSongs : [];
-          if (!hotSongs.length) return { toast: "没找到热门歌曲" };
-    
-          await awaitBlockArtistReady();
-          const seedId = track.id == null ? "" : String(track.id);
-          const mapped = hotSongs
-            .slice(0, MAX_TRACKS)
-            .filter(function (song) { return song && song.id != null; })
-            .map(mapSongToTrack)
-            .filter(function (item) { return String(item.id) !== seedId; });
-          const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
-          if (!tracks.length) return { toast: "没找到热门歌曲" };
-    
-          // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
-          let existingIds = null;
-          try {
-            if (splayer.player && typeof splayer.player.getQueue === "function") {
-              const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
-              const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
-              existingIds = queueTracks.map(function (item) {
-                return item && item.id != null ? String(item.id) : "";
-              });
+            if (!track || track.source !== "netease") {
+              return { toast: "这首歌不支持" };
             }
+            const artistId = pickArtistId(track);
+            if (!artistId) return { toast: "没找到歌手" };
+    
+            let res;
+            try {
+              res = await splayer.api.call("netease", "artists", { id: artistId });
+            } catch (error) {
+              warnOnce("[toolkit] artist hot: api failed", error);
+              return { toast: "获取热门歌曲失败" };
+            }
+            if (!res || res.ok === false) {
+              warnOnce("[toolkit] artist hot: api failed", res);
+              return { toast: "获取热门歌曲失败" };
+            }
+    
+            const body = res.body || {};
+            const hotSongs = Array.isArray(body.hotSongs) ? body.hotSongs : [];
+            if (!hotSongs.length) return { toast: "没找到热门歌曲" };
+    
+            await awaitBlockArtistReady();
+            const seedId = track.id == null ? "" : String(track.id).trim();
+            const mapped = hotSongs
+              .slice(0, MAX_TRACKS)
+              .filter(function (song) { return song && song.id != null; })
+              .map(mapSongToTrack)
+              .filter(function (item) { return String(item.id) !== seedId; });
+            const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
+            if (!tracks.length) return { toast: "没找到热门歌曲" };
+    
+            // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+            let existingIds = null;
+            try {
+              if (splayer.player && typeof splayer.player.getQueue === "function") {
+                const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+                const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+                existingIds = queueTracks.map(function (item) {
+                  return item && item.id != null ? String(item.id) : "";
+                });
+              }
+            } catch (error) {
+              existingIds = null;
+            }
+    
+            if (existingIds) {
+              const fresh = tracks.filter(function (item) {
+                return existingIds.indexOf(String(item.id)) === -1;
+              });
+              if (!fresh.length) return { toast: "热门歌曲已在队列" };
+              await splayer.player.addToQueue(fresh, "next");
+              return { toast: "已加入 " + fresh.length + " 首热门歌曲" };
+            }
+    
+            // 查队列失败：回退到宿主返回的提交数
+            const result = await splayer.player.addToQueue(tracks, "next");
+            const count = result && typeof result.count === "number" ? result.count : 0;
+            if (count > 0) return { toast: "已加入 " + count + " 首热门歌曲" };
+            return { toast: "热门歌曲已在队列" };
           } catch (error) {
-            existingIds = null;
+            warnOnce("[toolkit] artist hot: failed", error);
+            return { toast: "获取热门歌曲失败" };
           }
-    
-          if (existingIds) {
-            const fresh = tracks.filter(function (item) {
-              return existingIds.indexOf(String(item.id)) === -1;
-            });
-            if (!fresh.length) return { toast: "热门歌曲已在队列" };
-            await splayer.player.addToQueue(fresh, "next");
-            return { toast: "已加入 " + fresh.length + " 首热门歌曲" };
-          }
-    
-          // 查队列失败：回退到宿主返回的提交数
-          const result = await splayer.player.addToQueue(tracks, "next");
-          const count = result && typeof result.count === "number" ? result.count : 0;
-          if (count > 0) return { toast: "已加入 " + count + " 首热门歌曲" };
-          return { toast: "热门歌曲已在队列" };
-        } catch (error) {
-          warnOnce("[toolkit] artist hot: failed", error);
-          return { toast: "获取热门歌曲失败" };
-        }
+        });
       }
     
       return {
@@ -967,6 +1104,7 @@
      * player.on("trackChange")(2)、player.getNowPlaying / player.next(control)、notify(4, ui)。
      */
     const { MENU } = __load("../core/constants");
+    const { createSingleFlight } = __load("../core/single-flight");
 
     const BLOCKED_KEY = "blocked";
     const SUPPORTED_SOURCES = ["netease", "qqmusic", "kugou"];
@@ -983,12 +1121,37 @@
 
     function createBlacklist(ctx) {
       const splayer = ctx.splayer;
+      const single = createSingleFlight();
       const blocked = new Set();
       const sessionSkipped = new Set();
       let skipCount = 0;
       let ready = false;
 
       const loadPromise = load();
+
+      function warn(message, error) {
+        try {
+          if (error === undefined) splayer.log.warn(message);
+          else splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+
+      /** 调用 player.next()，同步异常与 Promise 拒绝都只记日志，不产生未处理拒绝 */
+      function skipNext() {
+        try {
+          if (!splayer.player || typeof splayer.player.next !== "function") return;
+          const result = splayer.player.next();
+          if (result && typeof result.catch === "function") {
+            result.catch(function (error) {
+              warn("[toolkit] blacklist: next failed", error);
+            });
+          }
+        } catch (error) {
+          warn("[toolkit] blacklist: next failed", error);
+        }
+      }
 
       function load() {
         return Promise.resolve()
@@ -1003,11 +1166,7 @@
             });
           })
           .catch(function (error) {
-            try {
-              splayer.log.warn("[toolkit] blacklist: load failed", error);
-            } catch (_) {
-              /* 忽略日志失败 */
-            }
+            warn("[toolkit] blacklist: load failed", error);
           })
           .then(function () {
             ready = true;
@@ -1046,11 +1205,7 @@
           }
           return true;
         } catch (error) {
-          try {
-            splayer.log.warn("[toolkit] blacklist: save failed", error);
-          } catch (_) {
-            /* 忽略日志失败 */
-          }
+          warn("[toolkit] blacklist: save failed", error);
           return false;
         }
       }
@@ -1078,48 +1233,49 @@
 
       async function onMenuClick(menuId, track) {
         if (menuId !== MENU.blockTrack) return null;
-        const key = trackKey(track);
-        if (!key || SUPPORTED_SOURCES.indexOf(String(track.source)) === -1) {
-          return { toast: "这首歌不支持" };
-        }
-        await loadPromise;
-
-        if (blocked.has(key)) {
-          blocked.delete(key);
-          await persist();
-          return { toast: "已取消屏蔽" };
-        }
-
-        blocked.add(key);
-        await persist();
-
-        // 刚屏蔽的正是当前播放曲目 → 立即跳过（只跳一次，后续手动播放尊重用户）
-        let currentKey = "";
-        try {
-          if (splayer.player && typeof splayer.player.getNowPlaying === "function") {
-            const now = await splayer.player.getNowPlaying();
-            currentKey = trackKey(now && now.track);
-          }
-        } catch (error) {
+        return single.run(async function () {
           try {
-            splayer.log.warn("[toolkit] blacklist: getNowPlaying failed", error);
-          } catch (_) {
-            /* 忽略日志失败 */
-          }
-        }
-        if (currentKey && currentKey === key) {
-          try {
-            splayer.player.next();
-          } catch (error) {
-            try {
-              splayer.log.warn("[toolkit] blacklist: next failed", error);
-            } catch (_) {
-              /* 忽略日志失败 */
+            const key = trackKey(track);
+            if (!key || SUPPORTED_SOURCES.indexOf(String(track.source)) === -1) {
+              return { toast: "这首歌不支持" };
             }
+            await loadPromise;
+
+            if (blocked.has(key)) {
+              blocked.delete(key);
+              await persist();
+              return { toast: "已取消屏蔽" };
+            }
+
+            blocked.add(key);
+            await persist();
+
+            // 刚屏蔽的正是当前播放曲目 → 立即跳过（只跳一次，后续手动播放尊重用户）
+            let currentKey = "";
+            try {
+              if (splayer.player && typeof splayer.player.getNowPlaying === "function") {
+                const now = await splayer.player.getNowPlaying();
+                currentKey = trackKey(now && now.track);
+              }
+            } catch (error) {
+              warn("[toolkit] blacklist: getNowPlaying failed", error);
+            }
+            if (currentKey && currentKey === key) {
+              try {
+                if (splayer.player && typeof splayer.player.next === "function") {
+                  await splayer.player.next();
+                }
+              } catch (error) {
+                warn("[toolkit] blacklist: next failed", error);
+              }
+              return { toast: "已跳过不喜欢的歌" };
+            }
+            return { toast: "已屏蔽这首歌" };
+          } catch (error) {
+            warn("[toolkit] blacklist: failed", error);
+            return { toast: "操作失败" };
           }
-          return { toast: "已跳过不喜欢的歌" };
-        }
-        return { toast: "已屏蔽这首歌" };
+        });
       }
 
       /**
@@ -1137,15 +1293,7 @@
 
         skipCount += 1;
         sessionSkipped.add(key);
-        try {
-          splayer.player.next();
-        } catch (error) {
-          try {
-            splayer.log.warn("[toolkit] blacklist: next failed", error);
-          } catch (_) {
-            /* 忽略日志失败 */
-          }
-        }
+        skipNext();
         notify("已跳过不喜欢的歌");
         return { skipped: true };
       }
@@ -1191,6 +1339,7 @@
      */
     const { MENU } = __load("../core/constants");
     const { mapSongToTrack } = __load("./similar-songs");
+    const { createSingleFlight } = __load("../core/single-flight");
     
     const ROAM_KEY = "roamEnabled";
     const SUPPORTED_SOURCES = ["netease", "qqmusic", "kugou"];
@@ -1208,12 +1357,13 @@
         : (ctx.clock && typeof ctx.clock.now === "function"
           ? function () { return ctx.clock.now(); }
           : (typeof Date.now === "function" ? function () { return Date.now(); } : function () { return 0; }));
+      const single = createSingleFlight();
     
       let enabled = false;
       let inFlight = false;
       let ready = false;
       let loadPromise = null;
-      let lastWarnAt = null;
+      const lastWarnAt = new Map();
     
       function now() {
         try {
@@ -1227,8 +1377,9 @@
       /** 后台失败日志：同一类告警 60 秒内至多写一次，调用方静默 */
       function warnThrottled(message, error) {
         const current = now();
-        if (lastWarnAt !== null && current - lastWarnAt < WARN_THROTTLE_MS) return;
-        lastWarnAt = current;
+        const previous = lastWarnAt.get(message);
+        if (previous !== undefined && current - previous < WARN_THROTTLE_MS) return;
+        lastWarnAt.set(message, current);
         try {
           splayer.log.warn(message, error);
         } catch (_) {
@@ -1295,18 +1446,25 @@
     
       async function onMenuClick(menuId, track) {
         if (menuId !== MENU.similarRoam) return null;
-        await start();
-        enabled = !enabled;
-        try {
-          if (splayer.storage && typeof splayer.storage.set === "function") {
-            await splayer.storage.set(ROAM_KEY, enabled);
+        return single.run(async function () {
+          try {
+            await start();
+            enabled = !enabled;
+            try {
+              if (splayer.storage && typeof splayer.storage.set === "function") {
+                await splayer.storage.set(ROAM_KEY, enabled);
+              }
+            } catch (error) {
+              warnThrottled("[toolkit] similar roam: save failed", error);
+            }
+            requestReRegister();
+            if (enabled) return { toast: "开启相似漫游" };
+            return { toast: "关闭相似漫游" };
+          } catch (error) {
+            warnThrottled("[toolkit] similar roam: toggle failed", error);
+            return { toast: "操作失败" };
           }
-        } catch (error) {
-          warnThrottled("[toolkit] similar roam: save failed", error);
-        }
-        requestReRegister();
-        if (enabled) return { toast: "开启相似漫游" };
-        return { toast: "关闭相似漫游" };
+        });
       }
     
       function isBlockedTrack(track) {
@@ -1367,10 +1525,9 @@
         }
         if (skipped) return { queued: 0, skipped: true };
         if (inFlight) return { queued: 0, skipped: false };
-        await awaitBlockArtistReady();
-    
         inFlight = true;
         try {
+          await awaitBlockArtistReady();
           let queue;
           try {
             queue = await splayer.player.getQueue({ limit: 1 });
@@ -1380,7 +1537,10 @@
           }
           const total = Number(queue && queue.total);
           const rawIndex = queue && queue.currentIndex;
-          const currentIndex = typeof rawIndex === "number" && Number.isFinite(rawIndex) ? rawIndex : -1;
+          const numericIndex = Number(rawIndex);
+          const currentIndex = rawIndex !== null && rawIndex !== undefined && rawIndex !== "" && Number.isFinite(numericIndex)
+            ? numericIndex
+            : -1;
           const remaining = (Number.isFinite(total) ? total : 0) - currentIndex - 1;
           if (!(remaining < MIN_REMAINING)) return { queued: 0, skipped: false };
     
@@ -1393,7 +1553,7 @@
           const raw = Array.isArray(songs) ? songs : [];
           const mapper = typeof similar.mapSongToTrack === "function" ? similar.mapSongToTrack : mapSongToTrack;
           let fresh = raw.map(function (song) { return mapper(song); }).filter(function (item) {
-            return !!item && item.id != null;
+            return !!item && item.id != null && String(item.id).trim() !== "";
           });
           fresh = fresh.filter(function (item) { return !isBlockedTrack(item) && !isBlockedArtistTrack(item); });
     
@@ -1465,6 +1625,7 @@
      */
     const { MENU } = __load("../core/constants");
     const { artistsText } = __load("../core/track");
+    const { createSingleFlight } = __load("../core/single-flight");
 
     const PAGE_SIZE = 100;
     const MAX_PAGES = 5;
@@ -1472,6 +1633,7 @@
 
     function createQueueExport(ctx) {
       const splayer = ctx.splayer;
+      const single = createSingleFlight();
 
       function menus() {
         return [{ id: MENU.copyQueue, label: "复制队列歌单" }];
@@ -1495,47 +1657,52 @@
 
       async function onMenuClick(menuId) {
         if (menuId !== MENU.copyQueue) return null;
-        try {
-          const lines = [];
-          let offset = 0;
-          let pages = 0;
-          let total = NaN;
+        return single.run(async function () {
+          try {
+            const lines = [];
+            let offset = 0;
+            let pages = 0;
+            let total = NaN;
 
-          while (pages < MAX_PAGES && lines.length < MAX_TRACKS) {
-            let page;
-            try {
-              page = await splayer.player.getQueue({ limit: PAGE_SIZE, offset: offset });
-            } catch (error) {
-              warnOnce("[toolkit] queue export: getQueue failed", error);
-              return { toast: "读取队列失败" };
+            while (pages < MAX_PAGES && lines.length < MAX_TRACKS) {
+              let page;
+              try {
+                page = await splayer.player.getQueue({ limit: PAGE_SIZE, offset: offset });
+              } catch (error) {
+                warnOnce("[toolkit] queue export: getQueue failed", error);
+                return { toast: "读取队列失败" };
+              }
+              pages += 1;
+
+              const tracks = page && Array.isArray(page.tracks) ? page.tracks : [];
+              total = Number(page && page.total);
+              const totalKnown = Number.isFinite(total);
+
+              // 队列为空（total === 0）或本页无曲目：终止翻页
+              if ((pages === 1 && totalKnown && total <= 0) || tracks.length === 0) break;
+
+              const remaining = MAX_TRACKS - lines.length;
+              const batch = tracks.length > remaining ? tracks.slice(0, remaining) : tracks;
+              for (let i = 0; i < batch.length; i++) {
+                const line = formatLine(batch[i], lines.length);
+                if (line) lines.push(line);
+              }
+
+              // 按本页实际返回条数推进 offset：宿主若返回不足一页，不会跳过后续曲目
+              offset += tracks.length;
+              if (!totalKnown || offset >= total || lines.length >= MAX_TRACKS) break;
             }
-            pages += 1;
 
-            const tracks = page && Array.isArray(page.tracks) ? page.tracks : [];
-            total = Number(page && page.total);
-            const totalKnown = Number.isFinite(total);
-
-            // 队列为空（total === 0）或本页无曲目：终止翻页
-            if ((pages === 1 && totalKnown && total <= 0) || tracks.length === 0) break;
-
-            for (let i = 0; i < tracks.length; i++) {
-              const line = formatLine(tracks[i], lines.length);
-              if (line) lines.push(line);
-            }
-
-            offset += PAGE_SIZE;
-            if (!totalKnown || offset >= total) break;
+            if (!lines.length) return { toast: "队列是空的" };
+            return {
+              copyText: lines.join("\n"),
+              toast: "已复制 " + lines.length + " 首队列歌曲",
+            };
+          } catch (error) {
+            warnOnce("[toolkit] queue export: failed", error);
+            return { toast: "读取队列失败" };
           }
-
-          if (!lines.length) return { toast: "队列是空的" };
-          return {
-            copyText: lines.join("\n"),
-            toast: "已复制 " + lines.length + " 首队列歌曲",
-          };
-        } catch (error) {
-          warnOnce("[toolkit] queue export: failed", error);
-          return { toast: "读取队列失败" };
-        }
+        });
       }
 
       return {
@@ -1572,6 +1739,7 @@
      * player.getStatus(4, control)、player.setPlayMode(4, control)、player.on("trackChange") 由 index 统一转发。
      */
     const { MENU } = __load("../core/constants");
+    const { createSingleFlight } = __load("../core/single-flight");
 
     const STOP_KEY = "stopAfterQueue";
     const ORIGINAL_KEY = "stopAfterQueueOriginal";
@@ -1586,10 +1754,12 @@
           ? function () { return ctx.clock.now(); }
           : (typeof Date.now === "function" ? function () { return Date.now(); } : function () { return 0; }));
 
+      const single = createSingleFlight();
+      const lastWarnAt = new Map();
       let enabled = false;
       let ready = false;
       let loadPromise = null;
-      let lastWarnAt = null;
+      let stateVersion = 0;
 
       function now() {
         try {
@@ -1603,8 +1773,9 @@
       /** 后台失败日志：同一类告警 60 秒内至多写一次，调用方静默 */
       function warnThrottled(message, error) {
         const current = now();
-        if (lastWarnAt !== null && current - lastWarnAt < WARN_THROTTLE_MS) return;
-        lastWarnAt = current;
+        const previous = lastWarnAt.get(message);
+        if (previous !== undefined && current - previous < WARN_THROTTLE_MS) return;
+        lastWarnAt.set(message, current);
         try {
           splayer.log.warn(message, error);
         } catch (_) {
@@ -1725,6 +1896,7 @@
       }
 
       async function enable() {
+        stateVersion += 1;
         enabled = true;
         await storageSet(STOP_KEY, true);
         const original = await readRepeat();
@@ -1735,6 +1907,7 @@
       }
 
       async function disable() {
+        stateVersion += 1;
         enabled = false;
         await storageSet(STOP_KEY, false);
         let original = "";
@@ -1754,9 +1927,16 @@
 
       async function onMenuClick(menuId) {
         if (menuId !== MENU.stopAfterQueue) return null;
-        await start();
-        if (enabled) return disable();
-        return enable();
+        return single.run(async function () {
+          try {
+            await start();
+            if (enabled) return await disable();
+            return await enable();
+          } catch (error) {
+            warnOnce("[toolkit] stop after queue: toggle failed", error);
+            return { toast: "操作失败" };
+          }
+        });
       }
 
       /**
@@ -1773,6 +1953,7 @@
           }
         }
         if (!enabled) return;
+        const version = stateVersion;
         let status;
         try {
           status = await splayer.player.getStatus();
@@ -1780,6 +1961,8 @@
           warnThrottled("[toolkit] stop after queue: getStatus failed", error);
           return;
         }
+        // 等待期间用户关闭了功能或再次切换：不要覆盖新的循环状态
+        if (!enabled || version !== stateVersion) return;
         const repeat = status && typeof status.repeat === "string" ? status.repeat : "";
         if (repeat === "off") return;
         try {
@@ -1828,6 +2011,7 @@
      * player.getNowPlaying / player.next(control)、notify(4, ui)；trackChange 由 index 统一转发。
      */
     const { MENU } = __load("../core/constants");
+    const { createSingleFlight } = __load("../core/single-flight");
     
     const BLOCKED_ARTISTS_KEY = "blockedArtists";
     const MAX_CONSECUTIVE_SKIPS = 3;
@@ -1842,7 +2026,7 @@
         /* 环境不支持 normalize 时按原串处理 */
       }
       return text
-        .replace(/[\u200b-\u200d\ufeff]/g, "")
+        .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, "")
         .trim()
         .replace(/\s+/g, " ")
         .toLowerCase();
@@ -1882,6 +2066,7 @@
     
     function createBlockArtist(ctx) {
       const splayer = ctx.splayer;
+      const single = createSingleFlight();
       const blocked = new Set();
       const sessionSkipped = new Set();
       let skipCount = 0;
@@ -1986,40 +2171,49 @@
     
       async function onMenuClick(menuId, track) {
         if (menuId !== MENU.blockArtist) return null;
-        await loadPromise;
-        const names = trackArtistNames(track);
-        if (!names.length) return { toast: "这首歌没有歌手名" };
-    
-        const allBlocked = names.every(function (name) { return blocked.has(name); });
-        if (allBlocked) {
-          names.forEach(function (name) { blocked.delete(name); });
-          await persist();
-          return { toast: "已取消屏蔽" };
-        }
-    
-        const added = names.filter(function (name) { return !blocked.has(name); });
-        added.forEach(function (name) { blocked.add(name); });
-        await persist();
-    
-        // 刚屏蔽的歌手正是当前播放曲目的歌手 → 立即跳过（后续手动播放由切歌逻辑按次判断）
-        let shouldSkip = false;
-        try {
-          if (splayer.player && typeof splayer.player.getNowPlaying === "function") {
-            const now = await splayer.player.getNowPlaying();
-            const currentNames = trackArtistNames(now && now.track);
-            shouldSkip = currentNames.some(function (name) { return added.indexOf(name) !== -1; });
-          }
-        } catch (error) {
-          warn("[toolkit] block artist: getNowPlaying failed", error);
-        }
-        if (shouldSkip) {
+        return single.run(async function () {
           try {
-            splayer.player.next();
+            await loadPromise;
+            const names = trackArtistNames(track);
+            if (!names.length) return { toast: "这首歌没有歌手名" };
+    
+            const allBlocked = names.every(function (name) { return blocked.has(name); });
+            if (allBlocked) {
+              names.forEach(function (name) { blocked.delete(name); });
+              await persist();
+              return { toast: "已取消屏蔽" };
+            }
+    
+            const added = names.filter(function (name) { return !blocked.has(name); });
+            added.forEach(function (name) { blocked.add(name); });
+            await persist();
+    
+            // 刚屏蔽的歌手正是当前播放曲目的歌手 → 立即跳过（后续手动播放由切歌逻辑按次判断）
+            let shouldSkip = false;
+            try {
+              if (splayer.player && typeof splayer.player.getNowPlaying === "function") {
+                const now = await splayer.player.getNowPlaying();
+                const currentNames = trackArtistNames(now && now.track);
+                shouldSkip = currentNames.some(function (name) { return added.indexOf(name) !== -1; });
+              }
+            } catch (error) {
+              warn("[toolkit] block artist: getNowPlaying failed", error);
+            }
+            if (shouldSkip) {
+              try {
+                if (splayer.player && typeof splayer.player.next === "function") {
+                  await splayer.player.next();
+                }
+              } catch (error) {
+                warn("[toolkit] block artist: next failed", error);
+              }
+            }
+            return { toast: "已屏蔽该歌手" };
           } catch (error) {
-            warn("[toolkit] block artist: next failed", error);
+            warn("[toolkit] block artist: failed", error);
+            return { toast: "操作失败" };
           }
-        }
-        return { toast: "已屏蔽该歌手" };
+        });
       }
     
       /**
@@ -2038,7 +2232,14 @@
         skipCount += 1;
         if (key) sessionSkipped.add(key);
         try {
-          splayer.player.next();
+          if (splayer.player && typeof splayer.player.next === "function") {
+            const result = splayer.player.next();
+            if (result && typeof result.catch === "function") {
+              result.catch(function (error) {
+                warn("[toolkit] block artist: next failed", error);
+              });
+            }
+          }
         } catch (error) {
           warn("[toolkit] block artist: next failed", error);
         }
@@ -2084,14 +2285,28 @@
      * 用到的宿主方法：storage(1, 无权限)、register.menus(2, ui)、on("menuClick")(2, ui)。
      */
     const { MENU } = __load("../core/constants");
+    const { createSingleFlight } = __load("../core/single-flight");
 
     const EMPTY_TOAST = "屏蔽名单是空的";
     const CLEARED_TOAST = "已清空屏蔽名单";
     const FAILED_TOAST = "清空屏蔽名单失败";
 
     function createClearBlocked(ctx, deps) {
+      const splayer = ctx && ctx.splayer ? ctx.splayer : null;
       const blacklist = deps && deps.blacklist;
       const blockArtist = deps && deps.blockArtist;
+      const single = createSingleFlight();
+
+      function warn(message, error) {
+        try {
+          if (splayer && splayer.log) {
+            if (error === undefined) splayer.log.warn(message);
+            else splayer.log.warn(message, error);
+          }
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
 
       function menus() {
         return [{
@@ -2115,15 +2330,33 @@
 
       async function onMenuClick(menuId) {
         if (menuId !== MENU.clearBlocked) return null;
-        await waitReady();
-        if (!hasAnyBlocked()) return { toast: EMPTY_TOAST };
+        return single.run(async function () {
+          try {
+            await waitReady();
+            if (!hasAnyBlocked()) return { toast: EMPTY_TOAST };
 
-        // 两项逐键清空：各自清内存名单并写回对应的 storage 键（空数组），其它键不动。
-        const results = [];
-        if (blacklist && typeof blacklist.clear === "function") results.push(await blacklist.clear());
-        if (blockArtist && typeof blockArtist.clear === "function") results.push(await blockArtist.clear());
-        const ok = results.length > 0 && results.every(function (value) { return value !== false; });
-        return { toast: ok ? CLEARED_TOAST : FAILED_TOAST };
+            // 两项逐键清空：各自清内存名单并写回对应的 storage 键（空数组），其它键不动。
+            let attempted = 0;
+            let ok = true;
+            const targets = [blacklist, blockArtist];
+            for (let i = 0; i < targets.length; i += 1) {
+              const target = targets[i];
+              if (!target || typeof target.clear !== "function") continue;
+              attempted += 1;
+              try {
+                const result = await target.clear();
+                if (result === false) ok = false;
+              } catch (error) {
+                ok = false;
+                warn("[toolkit] clear blocked: clear failed", error);
+              }
+            }
+            return { toast: attempted > 0 && ok ? CLEARED_TOAST : FAILED_TOAST };
+          } catch (error) {
+            warn("[toolkit] clear blocked: failed", error);
+            return { toast: FAILED_TOAST };
+          }
+        });
       }
 
       return {
@@ -2163,6 +2396,7 @@
      */
     const { MENU, PLUGIN_ID } = __load("../core/constants");
     const { mapSongToTrack } = __load("./similar-songs");
+    const { createSingleFlight } = __load("../core/single-flight");
     
     const SOURCE_KEY = "toolkit-podcast";
     const SOURCE_NAME = "Toolkit 播客（网易云）";
@@ -2237,6 +2471,7 @@
     function createPodcastSearch(ctx, deps) {
       const splayer = ctx.splayer;
       const blockArtist = deps && deps.blockArtist ? deps.blockArtist : null;
+      const single = createSingleFlight();
     
       async function awaitBlockArtistReady() {
         if (!blockArtist || typeof blockArtist.ready !== "function") return;
@@ -2270,7 +2505,7 @@
         if (!program || !program.mainSong) return null;
         const rawId = program.mainSong.id;
         if (rawId === undefined || rawId === null) return null;
-        const id = String(rawId);
+        const id = String(rawId).trim();
         if (!id || id === "0") return null;
         const dj = program.dj && program.dj.nickname ? program.dj.nickname : "";
         const radioName = program.radio && program.radio.name ? program.radio.name : "";
@@ -2284,10 +2519,9 @@
           album: radioName || "",
           durationMs: durationMs,
         };
-        const radioId = radio && radio.id;
-        if (radioId !== undefined && radioId !== null && String(radioId) !== "") {
-          candidate.radioId = String(radioId);
-        }
+        const rawRadioId = radio && radio.id;
+        const radioId = rawRadioId === undefined || rawRadioId === null ? "" : String(rawRadioId).trim();
+        if (radioId) candidate.radioId = radioId;
         if (cover) candidate.cover = cover;
         return candidate;
       }
@@ -2329,8 +2563,8 @@
       async function onMusicSearch(req) {
         const keyword = String((req && req.keyword) || "").trim();
         if (!keyword) return { list: [] };
-        const page = Math.max(1, Number(req && req.page) || 1);
-        const hostLimit = Math.min(MAX_HOST_LIMIT, Math.max(1, Number(req && req.limit) || 20));
+        const page = Math.max(1, Math.floor(Number(req && req.page) || 1));
+        const hostLimit = Math.min(MAX_HOST_LIMIT, Math.max(1, Math.floor(Number(req && req.limit) || 20)));
         const queryLimit = Math.min(hostLimit, MAX_QUERY_LIMIT);
         const offset = (page - 1) * queryLimit;
     
@@ -2387,7 +2621,13 @@
         }
     
         const rawTotal = searchResult.count;
-        const total = rawTotal === undefined || rawTotal === null ? list.length : rawTotal;
+        let total = list.length;
+        if (typeof rawTotal === "number" && Number.isFinite(rawTotal) && rawTotal >= 0) {
+          total = Math.floor(rawTotal);
+        } else if (typeof rawTotal === "string" && rawTotal.trim() !== "") {
+          const parsed = Number(rawTotal);
+          if (Number.isFinite(parsed) && parsed >= 0) total = Math.floor(parsed);
+        }
         const hasMore = offset + queryLimit < total;
         return { list: list, total: total, hasMore: hasMore };
       }
@@ -2442,70 +2682,76 @@
     
       async function onMenuClick(menuId, track) {
         if (menuId !== MENU.podcastLatest) return null;
-        try {
-          if (!track || track.source !== "plugin") return { toast: "这首歌不支持" };
-          const plugin = track.plugin || null;
-          if (!plugin || plugin.pluginId !== PLUGIN_ID || plugin.source !== SOURCE_KEY) {
-            return { toast: "这首歌不支持" };
-          }
-          const musicInfo = plugin.musicInfo || null;
-          const rawRadioId = musicInfo && musicInfo.radioId;
-          const radioId = rawRadioId === undefined || rawRadioId === null ? "" : String(rawRadioId).trim();
-          if (!radioId) return { toast: "这首歌不支持" };
-    
-          let programs;
+        return single.run(async function () {
           try {
-            programs = await fetchPrograms(radioId, LATEST_PROGRAM_LIMIT);
-          } catch (error) {
-            warn("[toolkit] podcast: latest programs failed", error);
-            return { toast: "获取节目失败" };
-          }
-          if (!Array.isArray(programs) || !programs.length) return { toast: "没找到最新节目" };
-    
-          await awaitBlockArtistReady();
-          const seedId = musicInfo.id == null ? "" : String(musicInfo.id);
-          const mapped = programs
-            .map(function (program) { return program && program.mainSong ? program.mainSong : null; })
-            .filter(function (song) { return song && song.id != null && String(song.id).trim() !== ""; })
-            .map(mapSongToTrack)
-            .filter(function (item) { return item.id && item.id !== seedId; })
-            .slice(0, LATEST_PROGRAM_LIMIT);
-          const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
-          if (!tracks.length) return { toast: "没找到最新节目" };
-    
-          // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
-          let existingIds = null;
-          try {
-            if (splayer.player && typeof splayer.player.getQueue === "function") {
-              const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
-              const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
-              existingIds = queueTracks.map(function (item) {
-                return item && item.id != null ? String(item.id) : "";
-              });
+            if (!track || track.source !== "plugin") return { toast: "这首歌不支持" };
+            const plugin = track.plugin || null;
+            if (!plugin || plugin.pluginId !== PLUGIN_ID || plugin.source !== SOURCE_KEY) {
+              return { toast: "这首歌不支持" };
             }
+            const musicInfo = plugin.musicInfo || null;
+            const rawRadioId = musicInfo && musicInfo.radioId;
+            const radioId = rawRadioId === undefined || rawRadioId === null ? "" : String(rawRadioId).trim();
+            if (!radioId) return { toast: "这首歌不支持" };
+    
+            let programs;
+            try {
+              programs = await fetchPrograms(radioId, LATEST_PROGRAM_LIMIT);
+            } catch (error) {
+              warn("[toolkit] podcast: latest programs failed", error);
+              return { toast: "获取最新节目失败" };
+            }
+            if (!Array.isArray(programs) || !programs.length) return { toast: "没找到最新节目" };
+    
+            await awaitBlockArtistReady();
+            const seedId = musicInfo.id == null ? "" : String(musicInfo.id).trim();
+            const mapped = programs
+              .map(function (program) { return program && program.mainSong ? program.mainSong : null; })
+              .filter(function (song) {
+                if (!song || song.id == null) return false;
+                const id = String(song.id).trim();
+                return id !== "" && id !== "0";
+              })
+              .map(mapSongToTrack)
+              .filter(function (item) { return item.id && item.id !== seedId; })
+              .slice(0, LATEST_PROGRAM_LIMIT);
+            const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
+            if (!tracks.length) return { toast: "没找到最新节目" };
+    
+            // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+            let existingIds = null;
+            try {
+              if (splayer.player && typeof splayer.player.getQueue === "function") {
+                const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+                const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+                existingIds = queueTracks.map(function (item) {
+                  return item && item.id != null ? String(item.id) : "";
+                });
+              }
+            } catch (error) {
+              existingIds = null;
+            }
+    
+            if (existingIds) {
+              const existing = new Set(existingIds);
+              const fresh = tracks.filter(function (item) {
+                return !existing.has(String(item.id));
+              });
+              if (!fresh.length) return { toast: "最新节目已在队列" };
+              await splayer.player.addToQueue(fresh, "next");
+              return { toast: "已加入 " + fresh.length + " 期节目" };
+            }
+    
+            // 查队列失败：回退到宿主返回的提交数
+            const result = await splayer.player.addToQueue(tracks, "next");
+            const count = result && typeof result.count === "number" ? result.count : 0;
+            if (count > 0) return { toast: "已加入 " + count + " 期节目" };
+            return { toast: "最新节目已在队列" };
           } catch (error) {
-            existingIds = null;
+            warn("[toolkit] podcast: latest failed", error);
+            return { toast: "获取最新节目失败" };
           }
-    
-          if (existingIds) {
-            const existing = new Set(existingIds);
-            const fresh = tracks.filter(function (item) {
-              return !existing.has(String(item.id));
-            });
-            if (!fresh.length) return { toast: "最新节目已在队列" };
-            await splayer.player.addToQueue(fresh, "next");
-            return { toast: "已加入 " + fresh.length + " 期节目" };
-          }
-    
-          // 查队列失败：回退到宿主返回的提交数
-          const result = await splayer.player.addToQueue(tracks, "next");
-          const count = result && typeof result.count === "number" ? result.count : 0;
-          if (count > 0) return { toast: "已加入 " + count + " 期节目" };
-          return { toast: "最新节目已在队列" };
-        } catch (error) {
-          warn("[toolkit] podcast: latest failed", error);
-          return { toast: "获取节目失败" };
-        }
+        });
       }
     
       /** 插件源声明：无开关设置，始终可用；候选恒带 cover，不声明 musicPic */
@@ -2574,6 +2820,15 @@
         return splayer.getSetting(SETTING.lyricEnabled) !== false;
       }
 
+      function warn(message, error) {
+        try {
+          if (error === undefined) splayer.log.warn(message);
+          else splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+
       async function lrclib(path, query) {
         const url = LRCLIB_BASE + path + (query ? "?" + query.toString() : "");
         const response = await splayer.request(url, {
@@ -2581,8 +2836,8 @@
           timeout: 10000,
           headers: { "User-Agent": "SPlayerNextToolkit/" + PLUGIN_VERSION },
         });
-        if (response.status < 200 || response.status >= 300) {
-          throw new Error("lrclib http " + response.status);
+        if (!response || response.status < 200 || response.status >= 300) {
+          throw new Error("lrclib http " + (response && response.status));
         }
         return response.body;
       }
@@ -2611,6 +2866,7 @@
 
       /** 候选排序分：按宿主传入的 “歌名 歌手” 关键词整体计算歌名 / 歌手匹配 + 时间轴歌词加分 */
       function score(item, keyword) {
+        if (!item || typeof item !== "object") return 0;
         return keywordRelevance(item.trackName, item.artistName, keyword, !!item.syncedLyrics);
       }
 
@@ -2619,8 +2875,8 @@
         // 宿主传入的 keyword 形如 “歌名 歌手1 歌手2”（单空格拼接，见宿主 metadata.ts），
         // 因此优先用 LRCLIB 的自由文本 q 参数；结构化 track_name/artist_name 只作后备。
         const keyword = String((req && req.keyword) || "").trim();
-        const page = Math.max(1, Number(req && req.page) || 1);
-        const limit = Math.min(50, Math.max(1, Number(req && req.limit) || 20));
+        const page = Math.max(1, Math.floor(Number(req && req.page) || 1));
+        const limit = Math.min(50, Math.max(1, Math.floor(Number(req && req.limit) || 20)));
         if (!keyword) return { list: [] };
 
         const { title, artist } = splitKeyword(keyword);
@@ -2632,13 +2888,17 @@
             const body = await lrclib("/search", attempts[i]);
             items = Array.isArray(body) ? body : [];
           } catch (error) {
-            splayer.log.warn("[toolkit] lyric: search failed", error);
+            warn("[toolkit] lyric: search failed", error);
             items = [];
           }
           if (items.length) break;
         }
         if (!items.length) return { list: [] };
         items = items
+          .filter(function (item) {
+            if (!item || typeof item !== "object" || item.id == null) return false;
+            return String(item.id).trim() !== "";
+          })
           .map(function (item) { return { item: item, s: score(item, keyword) }; })
           .filter(function (x) { return x.s > 0; })
           .sort(function (a, b) { return b.s - a.s; })
@@ -2658,12 +2918,12 @@
         const id = req && req.musicInfo && req.musicInfo.id;
         if (!id) throw new Error("no candidate id");
         try {
-          const item = await lrclib("/get/" + encodeURIComponent(String(id)));
+          const item = (await lrclib("/get/" + encodeURIComponent(String(id)))) || {};
           const lyric = item.syncedLyrics || item.plainLyrics || "";
           if (!lyric) throw new Error("empty lyric");
           return { lyric: lyric };
         } catch (error) {
-          splayer.log.warn("[toolkit] lyric: fetch failed", error);
+          warn("[toolkit] lyric: fetch failed", error);
           throw error;
         }
       }
@@ -2717,6 +2977,15 @@
         return splayer.getSetting(SETTING.coverEnabled) !== false;
       }
 
+      function warn(message, error) {
+        try {
+          if (error === undefined) splayer.log.warn(message);
+          else splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+
       /** 把 100x100 的 artworkUrl 放大为 600x600 */
       function enlarge(url) {
         return String(url || "").replace(/\/\d+x\d+bb\./, "/600x600bb.");
@@ -2742,7 +3011,7 @@
           responseType: "json",
           timeout: 10000,
         });
-        if (response.status < 200 || response.status >= 300) throw new Error("itunes http " + response.status);
+        if (!response || response.status < 200 || response.status >= 300) throw new Error("itunes http " + (response && response.status));
         const body = response.body || {};
         return Array.isArray(body.results) ? body.results : [];
       }
@@ -2754,7 +3023,7 @@
           responseType: "json",
           timeout: 10000,
         });
-        if (response.status < 200 || response.status >= 300) throw new Error("itunes lookup http " + response.status);
+        if (!response || response.status < 200 || response.status >= 300) throw new Error("itunes lookup http " + (response && response.status));
         const body = response.body || {};
         return Array.isArray(body.results) ? body.results : [];
       }
@@ -2835,8 +3104,8 @@
       async function onMusicSearch(req) {
         if (!enabled()) return { list: [] };
         const keyword = String((req && req.keyword) || "").trim();
-        const page = Math.max(1, Number(req && req.page) || 1);
-        const limit = Math.min(50, Math.max(1, Number(req && req.limit) || 20));
+        const page = Math.max(1, Math.floor(Number(req && req.page) || 1));
+        const limit = Math.min(50, Math.max(1, Math.floor(Number(req && req.limit) || 20)));
         if (!keyword) return { list: [] };
 
         const primary = primaryCountry();
@@ -2844,7 +3113,7 @@
         try {
           primaryResults = await itunesSearch(primary, keyword);
         } catch (error) {
-          splayer.log.warn("[toolkit] cover: search failed", error);
+          warn("[toolkit] cover: search failed", error);
           return { list: [] };
         }
         const primaryEntries = evaluate(primaryResults, keyword, primary);
@@ -2860,7 +3129,7 @@
           try {
             altEntries = evaluate(await itunesSearch(alt, keyword), keyword, alt);
           } catch (error) {
-            splayer.log.warn("[toolkit] cover: fallback search failed", error);
+            warn("[toolkit] cover: fallback search failed", error);
           }
         }
         const groups = altEntries ? [altEntries, primaryEntries] : [primaryEntries];
@@ -2889,7 +3158,7 @@
           const hit = items[0];
           return { url: hit && hit.artworkUrl100 ? enlarge(hit.artworkUrl100) : "" };
         } catch (error) {
-          splayer.log.warn("[toolkit] cover: lookup failed", error);
+          warn("[toolkit] cover: lookup failed", error);
           return { url: "" };
         }
       }
@@ -3509,6 +3778,7 @@
             var body = "";
             response.setEncoding("utf8");
             response.on("data", function (chunk) { body += chunk; });
+            response.on("error", function () { finish(null); });
             response.on("end", function () {
               try { finish(JSON.parse(body)); } catch (error) { finish(null); }
             });
@@ -3900,29 +4170,43 @@
       roam = createSimilarRoam(context, { similar: similar, blacklist: blacklist, blockArtist: blockArtist });
       stopAfterQueue = createStopAfterQueue(context, { reRegister: registerAll });
     
+      function logWarn(message, error) {
+        try {
+          if (error === undefined) splayer.log.warn(message);
+          else splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+    
       async function onMenuClick(req) {
-        const menuId = req && req.menuId;
-        const track = (req && req.track) || null;
-        const res = await comments.onMenuClick(menuId, track);
-        if (res) return res;
-        const similarRes = await similar.onMenuClick(menuId, track);
-        if (similarRes) return similarRes;
-        const blacklistRes = await blacklist.onMenuClick(menuId, track);
-        if (blacklistRes) return blacklistRes;
-        const roamRes = await roam.onMenuClick(menuId, track);
-        if (roamRes) return roamRes;
-        const queueRes = await queueExport.onMenuClick(menuId, track);
-        if (queueRes) return queueRes;
-        const artistHotRes = await artistHot.onMenuClick(menuId, track);
-        if (artistHotRes) return artistHotRes;
-        const podcastRes = await podcast.onMenuClick(menuId, track);
-        if (podcastRes) return podcastRes;
-        const stopRes = await stopAfterQueue.onMenuClick(menuId, track);
-        if (stopRes) return stopRes;
-        const blockArtistRes = await blockArtist.onMenuClick(menuId, track);
-        if (blockArtistRes) return blockArtistRes;
-        const clearBlockedRes = await clearBlocked.onMenuClick(menuId, track);
-        return clearBlockedRes || {};
+        try {
+          const menuId = req && req.menuId;
+          const track = (req && req.track) || null;
+          const res = await comments.onMenuClick(menuId, track);
+          if (res) return res;
+          const similarRes = await similar.onMenuClick(menuId, track);
+          if (similarRes) return similarRes;
+          const blacklistRes = await blacklist.onMenuClick(menuId, track);
+          if (blacklistRes) return blacklistRes;
+          const roamRes = await roam.onMenuClick(menuId, track);
+          if (roamRes) return roamRes;
+          const queueRes = await queueExport.onMenuClick(menuId, track);
+          if (queueRes) return queueRes;
+          const artistHotRes = await artistHot.onMenuClick(menuId, track);
+          if (artistHotRes) return artistHotRes;
+          const podcastRes = await podcast.onMenuClick(menuId, track);
+          if (podcastRes) return podcastRes;
+          const stopRes = await stopAfterQueue.onMenuClick(menuId, track);
+          if (stopRes) return stopRes;
+          const blockArtistRes = await blockArtist.onMenuClick(menuId, track);
+          if (blockArtistRes) return blockArtistRes;
+          const clearBlockedRes = await clearBlocked.onMenuClick(menuId, track);
+          return clearBlockedRes || {};
+        } catch (error) {
+          logWarn("[toolkit] menu click failed", error);
+          return { toast: "操作失败" };
+        }
       }
     
       function onSettingChange(key, value) {
@@ -3941,7 +4225,11 @@
         }
       }
     
+      let started = false;
+    
       function start() {
+        if (started) return;
+        started = true;
         registerAll();
         Object.keys(SETTING).forEach(function (name) {
           splayer.onSettingChange(SETTING[name], function (value) {
@@ -3995,7 +4283,8 @@
           const source = req && req.source;
           if (source === podcast.SOURCE_KEY) return podcast.onMusicSearch(req);
           if (source === cover.SOURCE_KEY) return cover.onMusicSearch(req);
-          return lyric.onMusicSearch(req);
+          if (source === lyric.SOURCE_KEY) return lyric.onMusicSearch(req);
+          return { list: [] };
         });
         splayer.on("musicUrl", function (req) {
           const source = req && req.source;
@@ -4008,7 +4297,11 @@
           if (source === lyric.SOURCE_KEY) return lyric.onMusicLyric(req);
           return { lyric: "" };
         });
-        splayer.on("musicPic", function (req) { return cover.onMusicPic(req); });
+        splayer.on("musicPic", function (req) {
+          const source = req && req.source;
+          if (source === cover.SOURCE_KEY) return cover.onMusicPic(req);
+          return { url: "" };
+        });
     
         limiter.enforce();
         fullscreen.start();

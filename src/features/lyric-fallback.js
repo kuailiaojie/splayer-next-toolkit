@@ -21,6 +21,15 @@ function createLyricFallback(ctx) {
     return splayer.getSetting(SETTING.lyricEnabled) !== false;
   }
 
+  function warn(message, error) {
+    try {
+      if (error === undefined) splayer.log.warn(message);
+      else splayer.log.warn(message, error);
+    } catch (_) {
+      /* 忽略日志失败 */
+    }
+  }
+
   async function lrclib(path, query) {
     const url = LRCLIB_BASE + path + (query ? "?" + query.toString() : "");
     const response = await splayer.request(url, {
@@ -28,8 +37,8 @@ function createLyricFallback(ctx) {
       timeout: 10000,
       headers: { "User-Agent": "SPlayerNextToolkit/" + PLUGIN_VERSION },
     });
-    if (response.status < 200 || response.status >= 300) {
-      throw new Error("lrclib http " + response.status);
+    if (!response || response.status < 200 || response.status >= 300) {
+      throw new Error("lrclib http " + (response && response.status));
     }
     return response.body;
   }
@@ -58,6 +67,7 @@ function createLyricFallback(ctx) {
 
   /** 候选排序分：按宿主传入的 “歌名 歌手” 关键词整体计算歌名 / 歌手匹配 + 时间轴歌词加分 */
   function score(item, keyword) {
+    if (!item || typeof item !== "object") return 0;
     return keywordRelevance(item.trackName, item.artistName, keyword, !!item.syncedLyrics);
   }
 
@@ -66,8 +76,8 @@ function createLyricFallback(ctx) {
     // 宿主传入的 keyword 形如 “歌名 歌手1 歌手2”（单空格拼接，见宿主 metadata.ts），
     // 因此优先用 LRCLIB 的自由文本 q 参数；结构化 track_name/artist_name 只作后备。
     const keyword = String((req && req.keyword) || "").trim();
-    const page = Math.max(1, Number(req && req.page) || 1);
-    const limit = Math.min(50, Math.max(1, Number(req && req.limit) || 20));
+    const page = Math.max(1, Math.floor(Number(req && req.page) || 1));
+    const limit = Math.min(50, Math.max(1, Math.floor(Number(req && req.limit) || 20)));
     if (!keyword) return { list: [] };
 
     const { title, artist } = splitKeyword(keyword);
@@ -79,13 +89,17 @@ function createLyricFallback(ctx) {
         const body = await lrclib("/search", attempts[i]);
         items = Array.isArray(body) ? body : [];
       } catch (error) {
-        splayer.log.warn("[toolkit] lyric: search failed", error);
+        warn("[toolkit] lyric: search failed", error);
         items = [];
       }
       if (items.length) break;
     }
     if (!items.length) return { list: [] };
     items = items
+      .filter(function (item) {
+        if (!item || typeof item !== "object" || item.id == null) return false;
+        return String(item.id).trim() !== "";
+      })
       .map(function (item) { return { item: item, s: score(item, keyword) }; })
       .filter(function (x) { return x.s > 0; })
       .sort(function (a, b) { return b.s - a.s; })
@@ -105,12 +119,12 @@ function createLyricFallback(ctx) {
     const id = req && req.musicInfo && req.musicInfo.id;
     if (!id) throw new Error("no candidate id");
     try {
-      const item = await lrclib("/get/" + encodeURIComponent(String(id)));
+      const item = (await lrclib("/get/" + encodeURIComponent(String(id)))) || {};
       const lyric = item.syncedLyrics || item.plainLyrics || "";
       if (!lyric) throw new Error("empty lyric");
       return { lyric: lyric };
     } catch (error) {
-      splayer.log.warn("[toolkit] lyric: fetch failed", error);
+      warn("[toolkit] lyric: fetch failed", error);
       throw error;
     }
   }

@@ -11,6 +11,7 @@
 const { MENU } = require("../core/constants");
 const { titleMatchScore, artistMatchLevel } = require("../core/text");
 const { artistsText } = require("../core/track");
+const { createSingleFlight } = require("../core/single-flight");
 
 const SIMI_URL = "https://music.163.com/api/discovery/simiSong";
 const SUPPORTED_SOURCES = ["netease", "qqmusic", "kugou"];
@@ -46,7 +47,7 @@ function mapSongToTrack(song) {
   const mark = item.mark;
   const explicit = mark != null && (mark & EXPLICIT_MARK_BIT) !== 0 ? true : undefined;
   return {
-    id: String(item.id),
+    id: item.id == null ? "" : String(item.id).trim(),
     source: "netease",
     title: item.name || "",
     comment: comment,
@@ -83,8 +84,8 @@ function mergeSimilarSongs(seedId, l1, l2Groups) {
 
   function push(song) {
     if (!song || song.id == null) return;
-    const id = String(song.id);
-    if (id === seed || seen.has(id)) return;
+    const id = String(song.id).trim();
+    if (!id || id === seed || seen.has(id)) return;
     seen.add(id);
     out.push(song);
   }
@@ -164,6 +165,16 @@ function buildSimiBody(songId) {
 function createSimilarSongs(ctx, deps) {
   const splayer = ctx.splayer;
   const blockArtist = deps && deps.blockArtist ? deps.blockArtist : null;
+  const single = createSingleFlight();
+
+  function warn(message, error) {
+    try {
+      if (error === undefined) splayer.log.warn(message);
+      else splayer.log.warn(message, error);
+    } catch (_) {
+      /* 忽略日志失败 */
+    }
+  }
 
   async function awaitBlockArtistReady() {
     if (!blockArtist || typeof blockArtist.ready !== "function") return;
@@ -221,15 +232,20 @@ function createSimilarSongs(ctx, deps) {
       if (id === seed || l2Seeds.indexOf(id) !== -1) continue;
       l2Seeds.push(id);
     }
+    let l2Failed = false;
     const l2Groups = await Promise.all(l2Seeds.map(function (id) {
-      return requestSimi(id);
+      return requestSimi(id).catch(function () {
+        l2Failed = true;
+        return [];
+      });
     }));
+    if (l2Failed) warn("[toolkit] similar songs: L2 request failed");
     return mergeSimilarSongs(seedId, l1, l2Groups);
   }
 
   async function resolveSeedId(track) {
     if (track.source === "netease") {
-      return track.id == null ? "" : String(track.id);
+      return track.id == null ? "" : String(track.id).trim();
     }
     const query = buildSeedQuery(track);
     if (!query) return "";
@@ -247,48 +263,50 @@ function createSimilarSongs(ctx, deps) {
     if (!track || SUPPORTED_SOURCES.indexOf(track.source) === -1) {
       return { toast: "这首歌不支持" };
     }
-    try {
-      await awaitBlockArtistReady();
-      const seedId = await resolveSeedId(track);
-      if (!seedId) return { toast: "没找到相似歌曲" };
-      const songs = await collectSimilarSongs(seedId);
-      const mapped = songs.map(mapSongToTrack);
-      if (!mapped.length) return { toast: "没找到相似歌曲" };
-      const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
-      if (!tracks.length) return { toast: "没找到相似歌曲" };
-
-      // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
-      let existingIds = null;
+    return single.run(async function () {
       try {
-        if (splayer.player && typeof splayer.player.getQueue === "function") {
-          const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
-          const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
-          existingIds = queueTracks.map(function (item) {
-            return item && item.id != null ? String(item.id) : "";
-          });
+        await awaitBlockArtistReady();
+        const seedId = await resolveSeedId(track);
+        if (!seedId) return { toast: "没找到相似歌曲" };
+        const songs = await collectSimilarSongs(seedId);
+        const mapped = songs.map(mapSongToTrack);
+        if (!mapped.length) return { toast: "没找到相似歌曲" };
+        const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
+        if (!tracks.length) return { toast: "没找到相似歌曲" };
+
+        // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+        let existingIds = null;
+        try {
+          if (splayer.player && typeof splayer.player.getQueue === "function") {
+            const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+            const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+            existingIds = queueTracks.map(function (item) {
+              return item && item.id != null ? String(item.id) : "";
+            });
+          }
+        } catch (error) {
+          existingIds = null;
         }
+
+        if (existingIds) {
+          const fresh = tracks.filter(function (item) {
+            return existingIds.indexOf(String(item.id)) === -1;
+          });
+          if (!fresh.length) return { toast: "相似歌曲已在队列" };
+          await splayer.player.addToQueue(fresh, "next");
+          return { toast: "已加入 " + fresh.length + " 首相似歌曲" };
+        }
+
+        // 查队列失败：回退到宿主返回的提交数
+        const result = await splayer.player.addToQueue(tracks, "next");
+        const count = result && typeof result.count === "number" ? result.count : 0;
+        if (count > 0) return { toast: "已加入 " + count + " 首相似歌曲" };
+        return { toast: "相似歌曲已在队列" };
       } catch (error) {
-        existingIds = null;
+        warn("[toolkit] similar songs: failed", error);
+        return { toast: "获取相似歌曲失败" };
       }
-
-      if (existingIds) {
-        const fresh = tracks.filter(function (item) {
-          return existingIds.indexOf(String(item.id)) === -1;
-        });
-        if (!fresh.length) return { toast: "相似歌曲已在队列" };
-        await splayer.player.addToQueue(fresh, "next");
-        return { toast: "已加入 " + fresh.length + " 首相似歌曲" };
-      }
-
-      // 查队列失败：回退到宿主返回的提交数
-      const result = await splayer.player.addToQueue(tracks, "next");
-      const count = result && typeof result.count === "number" ? result.count : 0;
-      if (count > 0) return { toast: "已加入 " + count + " 首相似歌曲" };
-      return { toast: "相似歌曲已在队列" };
-    } catch (error) {
-      splayer.log.warn("[toolkit] similar songs: failed", error);
-      return { toast: "获取相似歌曲失败" };
-    }
+    });
   }
 
   return {

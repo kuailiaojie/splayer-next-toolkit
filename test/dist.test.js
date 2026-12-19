@@ -85,6 +85,9 @@ test("dist：在无 DOM 的 vm 沙箱中加载后完成注册，菜单与设置�
   const menuIds = reg.menus.map((m) => m.id);
   assert.deepEqual(Array.from(menuIds).sort(), ["artistHot", "blockArtist", "blockTrack", "clearBlocked", "commentCopyHot", "copyQueue", "podcastLatest", "similarRoam", "similarSongs", "stopAfterQueue"]);
   assert.equal(reg.menus[0].id, "commentCopyHot");
+  assert.equal(reg.menus[0].label, "复制热门评论");
+  assert.equal(reg.menus[0].sources, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(reg.menus[0], "sources"), false);
   assert.equal(reg.menus[1].id, "similarSongs");
   assert.equal(reg.menus[1].label, "相似歌曲");
   assert.deepEqual(Array.from(reg.menus[1].sources), ["netease", "qqmusic", "kugou"]);

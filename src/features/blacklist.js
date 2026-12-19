@@ -9,6 +9,7 @@
  * player.on("trackChange")(2)、player.getNowPlaying / player.next(control)、notify(4, ui)。
  */
 const { MENU } = require("../core/constants");
+const { createSingleFlight } = require("../core/single-flight");
 
 const BLOCKED_KEY = "blocked";
 const SUPPORTED_SOURCES = ["netease", "qqmusic", "kugou"];
@@ -25,12 +26,37 @@ function trackKey(track) {
 
 function createBlacklist(ctx) {
   const splayer = ctx.splayer;
+  const single = createSingleFlight();
   const blocked = new Set();
   const sessionSkipped = new Set();
   let skipCount = 0;
   let ready = false;
 
   const loadPromise = load();
+
+  function warn(message, error) {
+    try {
+      if (error === undefined) splayer.log.warn(message);
+      else splayer.log.warn(message, error);
+    } catch (_) {
+      /* 忽略日志失败 */
+    }
+  }
+
+  /** 调用 player.next()，同步异常与 Promise 拒绝都只记日志，不产生未处理拒绝 */
+  function skipNext() {
+    try {
+      if (!splayer.player || typeof splayer.player.next !== "function") return;
+      const result = splayer.player.next();
+      if (result && typeof result.catch === "function") {
+        result.catch(function (error) {
+          warn("[toolkit] blacklist: next failed", error);
+        });
+      }
+    } catch (error) {
+      warn("[toolkit] blacklist: next failed", error);
+    }
+  }
 
   function load() {
     return Promise.resolve()
@@ -45,11 +71,7 @@ function createBlacklist(ctx) {
         });
       })
       .catch(function (error) {
-        try {
-          splayer.log.warn("[toolkit] blacklist: load failed", error);
-        } catch (_) {
-          /* 忽略日志失败 */
-        }
+        warn("[toolkit] blacklist: load failed", error);
       })
       .then(function () {
         ready = true;
@@ -88,11 +110,7 @@ function createBlacklist(ctx) {
       }
       return true;
     } catch (error) {
-      try {
-        splayer.log.warn("[toolkit] blacklist: save failed", error);
-      } catch (_) {
-        /* 忽略日志失败 */
-      }
+      warn("[toolkit] blacklist: save failed", error);
       return false;
     }
   }
@@ -120,48 +138,49 @@ function createBlacklist(ctx) {
 
   async function onMenuClick(menuId, track) {
     if (menuId !== MENU.blockTrack) return null;
-    const key = trackKey(track);
-    if (!key || SUPPORTED_SOURCES.indexOf(String(track.source)) === -1) {
-      return { toast: "这首歌不支持" };
-    }
-    await loadPromise;
-
-    if (blocked.has(key)) {
-      blocked.delete(key);
-      await persist();
-      return { toast: "已取消屏蔽" };
-    }
-
-    blocked.add(key);
-    await persist();
-
-    // 刚屏蔽的正是当前播放曲目 → 立即跳过（只跳一次，后续手动播放尊重用户）
-    let currentKey = "";
-    try {
-      if (splayer.player && typeof splayer.player.getNowPlaying === "function") {
-        const now = await splayer.player.getNowPlaying();
-        currentKey = trackKey(now && now.track);
-      }
-    } catch (error) {
+    return single.run(async function () {
       try {
-        splayer.log.warn("[toolkit] blacklist: getNowPlaying failed", error);
-      } catch (_) {
-        /* 忽略日志失败 */
-      }
-    }
-    if (currentKey && currentKey === key) {
-      try {
-        splayer.player.next();
-      } catch (error) {
-        try {
-          splayer.log.warn("[toolkit] blacklist: next failed", error);
-        } catch (_) {
-          /* 忽略日志失败 */
+        const key = trackKey(track);
+        if (!key || SUPPORTED_SOURCES.indexOf(String(track.source)) === -1) {
+          return { toast: "这首歌不支持" };
         }
+        await loadPromise;
+
+        if (blocked.has(key)) {
+          blocked.delete(key);
+          await persist();
+          return { toast: "已取消屏蔽" };
+        }
+
+        blocked.add(key);
+        await persist();
+
+        // 刚屏蔽的正是当前播放曲目 → 立即跳过（只跳一次，后续手动播放尊重用户）
+        let currentKey = "";
+        try {
+          if (splayer.player && typeof splayer.player.getNowPlaying === "function") {
+            const now = await splayer.player.getNowPlaying();
+            currentKey = trackKey(now && now.track);
+          }
+        } catch (error) {
+          warn("[toolkit] blacklist: getNowPlaying failed", error);
+        }
+        if (currentKey && currentKey === key) {
+          try {
+            if (splayer.player && typeof splayer.player.next === "function") {
+              await splayer.player.next();
+            }
+          } catch (error) {
+            warn("[toolkit] blacklist: next failed", error);
+          }
+          return { toast: "已跳过不喜欢的歌" };
+        }
+        return { toast: "已屏蔽这首歌" };
+      } catch (error) {
+        warn("[toolkit] blacklist: failed", error);
+        return { toast: "操作失败" };
       }
-      return { toast: "已跳过不喜欢的歌" };
-    }
-    return { toast: "已屏蔽这首歌" };
+    });
   }
 
   /**
@@ -179,15 +198,7 @@ function createBlacklist(ctx) {
 
     skipCount += 1;
     sessionSkipped.add(key);
-    try {
-      splayer.player.next();
-    } catch (error) {
-      try {
-        splayer.log.warn("[toolkit] blacklist: next failed", error);
-      } catch (_) {
-        /* 忽略日志失败 */
-      }
-    }
+    skipNext();
     notify("已跳过不喜欢的歌");
     return { skipped: true };
   }

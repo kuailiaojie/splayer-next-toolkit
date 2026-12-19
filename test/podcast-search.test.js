@@ -792,7 +792,7 @@ test("电台最新节目：防御校验、空节目、请求失败与非目标�
     const router = makeRouter({ programs: { 11: outcome } });
     const { host, podcast } = bootPodcast(router.handler);
     const res = await podcast.onMenuClick(MENU.podcastLatest, podcastTrack());
-    assert.deepEqual(res, { toast: "获取节目失败" });
+    assert.deepEqual(res, { toast: "获取最新节目失败" });
     assert.equal(host._test.log.warn.length, 1);
     assert.match(String(host._test.log.warn[0][0]), /podcast/);
     assert.equal(host._test.calls.getQueue.length, 0);
@@ -831,7 +831,7 @@ test("电台最新节目：非目标菜单经 index 返回 {} 且不发请求；
     throw new Error("enqueue failed");
   });
   const res = await host._test.clickMenu(MENU.podcastLatest, podcastTrack());
-  assert.deepEqual(res, { toast: "获取节目失败" });
+  assert.deepEqual(res, { toast: "获取最新节目失败" });
   assert.equal(host._test.log.warn.length, 1);
   assert.match(String(host._test.log.warn[0][0]), /podcast/);
 });

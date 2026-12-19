@@ -33,6 +33,7 @@ test("歌曲菜单：复制热门评论可一键复制，菜单共 10 项", asyn
   tk.start();
   const t = makeTrack();
   assert.deepEqual(tk.buildMenus().map((m) => m.label), ["复制热门评论", "相似歌曲", "屏蔽这首歌", "开启相似漫游", "复制队列歌单", "歌手热门歌曲", "电台最新节目", "开启播完停止", "屏蔽这位歌手", "清空屏蔽名单"]);
+  assert.equal(Object.prototype.hasOwnProperty.call(tk.buildMenus()[0], "sources"), false, "复制热门评论不设 sources，点击时校验来源");
   assert.deepEqual(tk.buildMenus()[1], { id: MENU.similarSongs, label: "相似歌曲", sources: ["netease", "qqmusic", "kugou"] });
   assert.deepEqual(tk.buildMenus()[2], { id: MENU.blockTrack, label: "屏蔽这首歌", sources: ["netease", "qqmusic", "kugou"] });
   assert.deepEqual(tk.buildMenus()[3], { id: MENU.similarRoam, label: "开启相似漫游", sources: ["netease", "qqmusic", "kugou"] });

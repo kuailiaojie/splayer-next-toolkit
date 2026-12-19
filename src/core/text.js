@@ -6,9 +6,15 @@
  * 也兼容用户手动输入里带 “ - ” 或多空格的写法。
  */
 
-/** 小写、去括号内容、去标点、压缩空白 */
+/** NFKC 归一化（全角转半角）、小写、去括号内容、去标点、压缩空白 */
 function normalize(text) {
-  return String(text || "")
+  let value = String(text || "");
+  try {
+    value = value.normalize("NFKC");
+  } catch (_) {
+    /* 环境不支持 normalize 时按原串处理 */
+  }
+  return value
     .toLowerCase()
     .replace(/[（(].*?[)）]/g, "")
     .replace(/\s*[-–—~]\s*/g, " ")

@@ -16,6 +16,7 @@
  * player.getStatus(4, control)、player.setPlayMode(4, control)、player.on("trackChange") 由 index 统一转发。
  */
 const { MENU } = require("../core/constants");
+const { createSingleFlight } = require("../core/single-flight");
 
 const STOP_KEY = "stopAfterQueue";
 const ORIGINAL_KEY = "stopAfterQueueOriginal";
@@ -30,10 +31,12 @@ function createStopAfterQueue(ctx, deps) {
       ? function () { return ctx.clock.now(); }
       : (typeof Date.now === "function" ? function () { return Date.now(); } : function () { return 0; }));
 
+  const single = createSingleFlight();
+  const lastWarnAt = new Map();
   let enabled = false;
   let ready = false;
   let loadPromise = null;
-  let lastWarnAt = null;
+  let stateVersion = 0;
 
   function now() {
     try {
@@ -47,8 +50,9 @@ function createStopAfterQueue(ctx, deps) {
   /** 后台失败日志：同一类告警 60 秒内至多写一次，调用方静默 */
   function warnThrottled(message, error) {
     const current = now();
-    if (lastWarnAt !== null && current - lastWarnAt < WARN_THROTTLE_MS) return;
-    lastWarnAt = current;
+    const previous = lastWarnAt.get(message);
+    if (previous !== undefined && current - previous < WARN_THROTTLE_MS) return;
+    lastWarnAt.set(message, current);
     try {
       splayer.log.warn(message, error);
     } catch (_) {
@@ -169,6 +173,7 @@ function createStopAfterQueue(ctx, deps) {
   }
 
   async function enable() {
+    stateVersion += 1;
     enabled = true;
     await storageSet(STOP_KEY, true);
     const original = await readRepeat();
@@ -179,6 +184,7 @@ function createStopAfterQueue(ctx, deps) {
   }
 
   async function disable() {
+    stateVersion += 1;
     enabled = false;
     await storageSet(STOP_KEY, false);
     let original = "";
@@ -198,9 +204,16 @@ function createStopAfterQueue(ctx, deps) {
 
   async function onMenuClick(menuId) {
     if (menuId !== MENU.stopAfterQueue) return null;
-    await start();
-    if (enabled) return disable();
-    return enable();
+    return single.run(async function () {
+      try {
+        await start();
+        if (enabled) return await disable();
+        return await enable();
+      } catch (error) {
+        warnOnce("[toolkit] stop after queue: toggle failed", error);
+        return { toast: "操作失败" };
+      }
+    });
   }
 
   /**
@@ -217,6 +230,7 @@ function createStopAfterQueue(ctx, deps) {
       }
     }
     if (!enabled) return;
+    const version = stateVersion;
     let status;
     try {
       status = await splayer.player.getStatus();
@@ -224,6 +238,8 @@ function createStopAfterQueue(ctx, deps) {
       warnThrottled("[toolkit] stop after queue: getStatus failed", error);
       return;
     }
+    // 等待期间用户关闭了功能或再次切换：不要覆盖新的循环状态
+    if (!enabled || version !== stateVersion) return;
     const repeat = status && typeof status.repeat === "string" ? status.repeat : "";
     if (repeat === "off") return;
     try {

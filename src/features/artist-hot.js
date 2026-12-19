@@ -13,6 +13,7 @@
  */
 const { MENU } = require("../core/constants");
 const { mapSongToTrack } = require("./similar-songs");
+const { createSingleFlight } = require("../core/single-flight");
 
 const SUPPORTED_SOURCES = ["netease"];
 const MAX_TRACKS = 20;
@@ -22,7 +23,10 @@ function pickArtistId(track) {
   const artists = track && Array.isArray(track.artists) ? track.artists : [];
   for (let i = 0; i < artists.length; i++) {
     const artist = artists[i];
-    if (artist && artist.id != null && String(artist.id) !== "") return String(artist.id);
+    if (artist && artist.id != null) {
+      const id = String(artist.id).trim();
+      if (id) return id;
+    }
   }
   return "";
 }
@@ -30,6 +34,7 @@ function pickArtistId(track) {
 function createArtistHot(ctx, deps) {
   const splayer = ctx.splayer;
   const blockArtist = deps && deps.blockArtist ? deps.blockArtist : null;
+  const single = createSingleFlight();
 
   async function awaitBlockArtistReady() {
     if (!blockArtist || typeof blockArtist.ready !== "function") return;
@@ -67,71 +72,73 @@ function createArtistHot(ctx, deps) {
 
   async function onMenuClick(menuId, track) {
     if (menuId !== MENU.artistHot) return null;
-    try {
-      if (!track || track.source !== "netease") {
-        return { toast: "这首歌不支持" };
-      }
-      const artistId = pickArtistId(track);
-      if (!artistId) return { toast: "没找到歌手" };
-
-      let res;
+    return single.run(async function () {
       try {
-        res = await splayer.api.call("netease", "artists", { id: artistId });
-      } catch (error) {
-        warnOnce("[toolkit] artist hot: api failed", error);
-        return { toast: "获取热门歌曲失败" };
-      }
-      if (!res || res.ok === false) {
-        warnOnce("[toolkit] artist hot: api failed", res);
-        return { toast: "获取热门歌曲失败" };
-      }
-
-      const body = res.body || {};
-      const hotSongs = Array.isArray(body.hotSongs) ? body.hotSongs : [];
-      if (!hotSongs.length) return { toast: "没找到热门歌曲" };
-
-      await awaitBlockArtistReady();
-      const seedId = track.id == null ? "" : String(track.id);
-      const mapped = hotSongs
-        .slice(0, MAX_TRACKS)
-        .filter(function (song) { return song && song.id != null; })
-        .map(mapSongToTrack)
-        .filter(function (item) { return String(item.id) !== seedId; });
-      const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
-      if (!tracks.length) return { toast: "没找到热门歌曲" };
-
-      // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
-      let existingIds = null;
-      try {
-        if (splayer.player && typeof splayer.player.getQueue === "function") {
-          const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
-          const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
-          existingIds = queueTracks.map(function (item) {
-            return item && item.id != null ? String(item.id) : "";
-          });
+        if (!track || track.source !== "netease") {
+          return { toast: "这首歌不支持" };
         }
+        const artistId = pickArtistId(track);
+        if (!artistId) return { toast: "没找到歌手" };
+
+        let res;
+        try {
+          res = await splayer.api.call("netease", "artists", { id: artistId });
+        } catch (error) {
+          warnOnce("[toolkit] artist hot: api failed", error);
+          return { toast: "获取热门歌曲失败" };
+        }
+        if (!res || res.ok === false) {
+          warnOnce("[toolkit] artist hot: api failed", res);
+          return { toast: "获取热门歌曲失败" };
+        }
+
+        const body = res.body || {};
+        const hotSongs = Array.isArray(body.hotSongs) ? body.hotSongs : [];
+        if (!hotSongs.length) return { toast: "没找到热门歌曲" };
+
+        await awaitBlockArtistReady();
+        const seedId = track.id == null ? "" : String(track.id).trim();
+        const mapped = hotSongs
+          .slice(0, MAX_TRACKS)
+          .filter(function (song) { return song && song.id != null; })
+          .map(mapSongToTrack)
+          .filter(function (item) { return String(item.id) !== seedId; });
+        const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
+        if (!tracks.length) return { toast: "没找到热门歌曲" };
+
+        // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+        let existingIds = null;
+        try {
+          if (splayer.player && typeof splayer.player.getQueue === "function") {
+            const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+            const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+            existingIds = queueTracks.map(function (item) {
+              return item && item.id != null ? String(item.id) : "";
+            });
+          }
+        } catch (error) {
+          existingIds = null;
+        }
+
+        if (existingIds) {
+          const fresh = tracks.filter(function (item) {
+            return existingIds.indexOf(String(item.id)) === -1;
+          });
+          if (!fresh.length) return { toast: "热门歌曲已在队列" };
+          await splayer.player.addToQueue(fresh, "next");
+          return { toast: "已加入 " + fresh.length + " 首热门歌曲" };
+        }
+
+        // 查队列失败：回退到宿主返回的提交数
+        const result = await splayer.player.addToQueue(tracks, "next");
+        const count = result && typeof result.count === "number" ? result.count : 0;
+        if (count > 0) return { toast: "已加入 " + count + " 首热门歌曲" };
+        return { toast: "热门歌曲已在队列" };
       } catch (error) {
-        existingIds = null;
+        warnOnce("[toolkit] artist hot: failed", error);
+        return { toast: "获取热门歌曲失败" };
       }
-
-      if (existingIds) {
-        const fresh = tracks.filter(function (item) {
-          return existingIds.indexOf(String(item.id)) === -1;
-        });
-        if (!fresh.length) return { toast: "热门歌曲已在队列" };
-        await splayer.player.addToQueue(fresh, "next");
-        return { toast: "已加入 " + fresh.length + " 首热门歌曲" };
-      }
-
-      // 查队列失败：回退到宿主返回的提交数
-      const result = await splayer.player.addToQueue(tracks, "next");
-      const count = result && typeof result.count === "number" ? result.count : 0;
-      if (count > 0) return { toast: "已加入 " + count + " 首热门歌曲" };
-      return { toast: "热门歌曲已在队列" };
-    } catch (error) {
-      warnOnce("[toolkit] artist hot: failed", error);
-      return { toast: "获取热门歌曲失败" };
-    }
+    });
   }
 
   return {

@@ -581,6 +581,7 @@ function httpJson(http, url, timeoutMs) {
         var body = "";
         response.setEncoding("utf8");
         response.on("data", function (chunk) { body += chunk; });
+        response.on("error", function () { finish(null); });
         response.on("end", function () {
           try { finish(JSON.parse(body)); } catch (error) { finish(null); }
         });

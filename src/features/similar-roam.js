@@ -12,6 +12,7 @@
  */
 const { MENU } = require("../core/constants");
 const { mapSongToTrack } = require("./similar-songs");
+const { createSingleFlight } = require("../core/single-flight");
 
 const ROAM_KEY = "roamEnabled";
 const SUPPORTED_SOURCES = ["netease", "qqmusic", "kugou"];
@@ -29,12 +30,13 @@ function createSimilarRoam(ctx, deps) {
     : (ctx.clock && typeof ctx.clock.now === "function"
       ? function () { return ctx.clock.now(); }
       : (typeof Date.now === "function" ? function () { return Date.now(); } : function () { return 0; }));
+  const single = createSingleFlight();
 
   let enabled = false;
   let inFlight = false;
   let ready = false;
   let loadPromise = null;
-  let lastWarnAt = null;
+  const lastWarnAt = new Map();
 
   function now() {
     try {
@@ -48,8 +50,9 @@ function createSimilarRoam(ctx, deps) {
   /** 后台失败日志：同一类告警 60 秒内至多写一次，调用方静默 */
   function warnThrottled(message, error) {
     const current = now();
-    if (lastWarnAt !== null && current - lastWarnAt < WARN_THROTTLE_MS) return;
-    lastWarnAt = current;
+    const previous = lastWarnAt.get(message);
+    if (previous !== undefined && current - previous < WARN_THROTTLE_MS) return;
+    lastWarnAt.set(message, current);
     try {
       splayer.log.warn(message, error);
     } catch (_) {
@@ -116,18 +119,25 @@ function createSimilarRoam(ctx, deps) {
 
   async function onMenuClick(menuId, track) {
     if (menuId !== MENU.similarRoam) return null;
-    await start();
-    enabled = !enabled;
-    try {
-      if (splayer.storage && typeof splayer.storage.set === "function") {
-        await splayer.storage.set(ROAM_KEY, enabled);
+    return single.run(async function () {
+      try {
+        await start();
+        enabled = !enabled;
+        try {
+          if (splayer.storage && typeof splayer.storage.set === "function") {
+            await splayer.storage.set(ROAM_KEY, enabled);
+          }
+        } catch (error) {
+          warnThrottled("[toolkit] similar roam: save failed", error);
+        }
+        requestReRegister();
+        if (enabled) return { toast: "开启相似漫游" };
+        return { toast: "关闭相似漫游" };
+      } catch (error) {
+        warnThrottled("[toolkit] similar roam: toggle failed", error);
+        return { toast: "操作失败" };
       }
-    } catch (error) {
-      warnThrottled("[toolkit] similar roam: save failed", error);
-    }
-    requestReRegister();
-    if (enabled) return { toast: "开启相似漫游" };
-    return { toast: "关闭相似漫游" };
+    });
   }
 
   function isBlockedTrack(track) {
@@ -188,10 +198,9 @@ function createSimilarRoam(ctx, deps) {
     }
     if (skipped) return { queued: 0, skipped: true };
     if (inFlight) return { queued: 0, skipped: false };
-    await awaitBlockArtistReady();
-
     inFlight = true;
     try {
+      await awaitBlockArtistReady();
       let queue;
       try {
         queue = await splayer.player.getQueue({ limit: 1 });
@@ -201,7 +210,10 @@ function createSimilarRoam(ctx, deps) {
       }
       const total = Number(queue && queue.total);
       const rawIndex = queue && queue.currentIndex;
-      const currentIndex = typeof rawIndex === "number" && Number.isFinite(rawIndex) ? rawIndex : -1;
+      const numericIndex = Number(rawIndex);
+      const currentIndex = rawIndex !== null && rawIndex !== undefined && rawIndex !== "" && Number.isFinite(numericIndex)
+        ? numericIndex
+        : -1;
       const remaining = (Number.isFinite(total) ? total : 0) - currentIndex - 1;
       if (!(remaining < MIN_REMAINING)) return { queued: 0, skipped: false };
 
@@ -214,7 +226,7 @@ function createSimilarRoam(ctx, deps) {
       const raw = Array.isArray(songs) ? songs : [];
       const mapper = typeof similar.mapSongToTrack === "function" ? similar.mapSongToTrack : mapSongToTrack;
       let fresh = raw.map(function (song) { return mapper(song); }).filter(function (item) {
-        return !!item && item.id != null;
+        return !!item && item.id != null && String(item.id).trim() !== "";
       });
       fresh = fresh.filter(function (item) { return !isBlockedTrack(item) && !isBlockedArtistTrack(item); });
 

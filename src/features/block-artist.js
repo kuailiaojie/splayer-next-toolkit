@@ -11,6 +11,7 @@
  * player.getNowPlaying / player.next(control)、notify(4, ui)；trackChange 由 index 统一转发。
  */
 const { MENU } = require("../core/constants");
+const { createSingleFlight } = require("../core/single-flight");
 
 const BLOCKED_ARTISTS_KEY = "blockedArtists";
 const MAX_CONSECUTIVE_SKIPS = 3;
@@ -25,7 +26,7 @@ function normalizeArtistName(name) {
     /* 环境不支持 normalize 时按原串处理 */
   }
   return text
-    .replace(/[\u200b-\u200d\ufeff]/g, "")
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, "")
     .trim()
     .replace(/\s+/g, " ")
     .toLowerCase();
@@ -65,6 +66,7 @@ function sessionKey(track) {
 
 function createBlockArtist(ctx) {
   const splayer = ctx.splayer;
+  const single = createSingleFlight();
   const blocked = new Set();
   const sessionSkipped = new Set();
   let skipCount = 0;
@@ -169,40 +171,49 @@ function createBlockArtist(ctx) {
 
   async function onMenuClick(menuId, track) {
     if (menuId !== MENU.blockArtist) return null;
-    await loadPromise;
-    const names = trackArtistNames(track);
-    if (!names.length) return { toast: "这首歌没有歌手名" };
-
-    const allBlocked = names.every(function (name) { return blocked.has(name); });
-    if (allBlocked) {
-      names.forEach(function (name) { blocked.delete(name); });
-      await persist();
-      return { toast: "已取消屏蔽" };
-    }
-
-    const added = names.filter(function (name) { return !blocked.has(name); });
-    added.forEach(function (name) { blocked.add(name); });
-    await persist();
-
-    // 刚屏蔽的歌手正是当前播放曲目的歌手 → 立即跳过（后续手动播放由切歌逻辑按次判断）
-    let shouldSkip = false;
-    try {
-      if (splayer.player && typeof splayer.player.getNowPlaying === "function") {
-        const now = await splayer.player.getNowPlaying();
-        const currentNames = trackArtistNames(now && now.track);
-        shouldSkip = currentNames.some(function (name) { return added.indexOf(name) !== -1; });
-      }
-    } catch (error) {
-      warn("[toolkit] block artist: getNowPlaying failed", error);
-    }
-    if (shouldSkip) {
+    return single.run(async function () {
       try {
-        splayer.player.next();
+        await loadPromise;
+        const names = trackArtistNames(track);
+        if (!names.length) return { toast: "这首歌没有歌手名" };
+
+        const allBlocked = names.every(function (name) { return blocked.has(name); });
+        if (allBlocked) {
+          names.forEach(function (name) { blocked.delete(name); });
+          await persist();
+          return { toast: "已取消屏蔽" };
+        }
+
+        const added = names.filter(function (name) { return !blocked.has(name); });
+        added.forEach(function (name) { blocked.add(name); });
+        await persist();
+
+        // 刚屏蔽的歌手正是当前播放曲目的歌手 → 立即跳过（后续手动播放由切歌逻辑按次判断）
+        let shouldSkip = false;
+        try {
+          if (splayer.player && typeof splayer.player.getNowPlaying === "function") {
+            const now = await splayer.player.getNowPlaying();
+            const currentNames = trackArtistNames(now && now.track);
+            shouldSkip = currentNames.some(function (name) { return added.indexOf(name) !== -1; });
+          }
+        } catch (error) {
+          warn("[toolkit] block artist: getNowPlaying failed", error);
+        }
+        if (shouldSkip) {
+          try {
+            if (splayer.player && typeof splayer.player.next === "function") {
+              await splayer.player.next();
+            }
+          } catch (error) {
+            warn("[toolkit] block artist: next failed", error);
+          }
+        }
+        return { toast: "已屏蔽该歌手" };
       } catch (error) {
-        warn("[toolkit] block artist: next failed", error);
+        warn("[toolkit] block artist: failed", error);
+        return { toast: "操作失败" };
       }
-    }
-    return { toast: "已屏蔽该歌手" };
+    });
   }
 
   /**
@@ -221,7 +232,14 @@ function createBlockArtist(ctx) {
     skipCount += 1;
     if (key) sessionSkipped.add(key);
     try {
-      splayer.player.next();
+      if (splayer.player && typeof splayer.player.next === "function") {
+        const result = splayer.player.next();
+        if (result && typeof result.catch === "function") {
+          result.catch(function (error) {
+            warn("[toolkit] block artist: next failed", error);
+          });
+        }
+      }
     } catch (error) {
       warn("[toolkit] block artist: next failed", error);
     }

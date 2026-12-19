@@ -11,6 +11,7 @@
  */
 const { MENU } = require("../core/constants");
 const { artistsText } = require("../core/track");
+const { createSingleFlight } = require("../core/single-flight");
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 5;
@@ -18,6 +19,7 @@ const MAX_TRACKS = PAGE_SIZE * MAX_PAGES;
 
 function createQueueExport(ctx) {
   const splayer = ctx.splayer;
+  const single = createSingleFlight();
 
   function menus() {
     return [{ id: MENU.copyQueue, label: "复制队列歌单" }];
@@ -41,47 +43,52 @@ function createQueueExport(ctx) {
 
   async function onMenuClick(menuId) {
     if (menuId !== MENU.copyQueue) return null;
-    try {
-      const lines = [];
-      let offset = 0;
-      let pages = 0;
-      let total = NaN;
+    return single.run(async function () {
+      try {
+        const lines = [];
+        let offset = 0;
+        let pages = 0;
+        let total = NaN;
 
-      while (pages < MAX_PAGES && lines.length < MAX_TRACKS) {
-        let page;
-        try {
-          page = await splayer.player.getQueue({ limit: PAGE_SIZE, offset: offset });
-        } catch (error) {
-          warnOnce("[toolkit] queue export: getQueue failed", error);
-          return { toast: "读取队列失败" };
+        while (pages < MAX_PAGES && lines.length < MAX_TRACKS) {
+          let page;
+          try {
+            page = await splayer.player.getQueue({ limit: PAGE_SIZE, offset: offset });
+          } catch (error) {
+            warnOnce("[toolkit] queue export: getQueue failed", error);
+            return { toast: "读取队列失败" };
+          }
+          pages += 1;
+
+          const tracks = page && Array.isArray(page.tracks) ? page.tracks : [];
+          total = Number(page && page.total);
+          const totalKnown = Number.isFinite(total);
+
+          // 队列为空（total === 0）或本页无曲目：终止翻页
+          if ((pages === 1 && totalKnown && total <= 0) || tracks.length === 0) break;
+
+          const remaining = MAX_TRACKS - lines.length;
+          const batch = tracks.length > remaining ? tracks.slice(0, remaining) : tracks;
+          for (let i = 0; i < batch.length; i++) {
+            const line = formatLine(batch[i], lines.length);
+            if (line) lines.push(line);
+          }
+
+          // 按本页实际返回条数推进 offset：宿主若返回不足一页，不会跳过后续曲目
+          offset += tracks.length;
+          if (!totalKnown || offset >= total || lines.length >= MAX_TRACKS) break;
         }
-        pages += 1;
 
-        const tracks = page && Array.isArray(page.tracks) ? page.tracks : [];
-        total = Number(page && page.total);
-        const totalKnown = Number.isFinite(total);
-
-        // 队列为空（total === 0）或本页无曲目：终止翻页
-        if ((pages === 1 && totalKnown && total <= 0) || tracks.length === 0) break;
-
-        for (let i = 0; i < tracks.length; i++) {
-          const line = formatLine(tracks[i], lines.length);
-          if (line) lines.push(line);
-        }
-
-        offset += PAGE_SIZE;
-        if (!totalKnown || offset >= total) break;
+        if (!lines.length) return { toast: "队列是空的" };
+        return {
+          copyText: lines.join("\n"),
+          toast: "已复制 " + lines.length + " 首队列歌曲",
+        };
+      } catch (error) {
+        warnOnce("[toolkit] queue export: failed", error);
+        return { toast: "读取队列失败" };
       }
-
-      if (!lines.length) return { toast: "队列是空的" };
-      return {
-        copyText: lines.join("\n"),
-        toast: "已复制 " + lines.length + " 首队列歌曲",
-      };
-    } catch (error) {
-      warnOnce("[toolkit] queue export: failed", error);
-      return { toast: "读取队列失败" };
-    }
+    });
   }
 
   return {

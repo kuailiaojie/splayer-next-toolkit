@@ -16,6 +16,7 @@
  */
 const { MENU, PLUGIN_ID } = require("../core/constants");
 const { mapSongToTrack } = require("./similar-songs");
+const { createSingleFlight } = require("../core/single-flight");
 
 const SOURCE_KEY = "toolkit-podcast";
 const SOURCE_NAME = "Toolkit 播客（网易云）";
@@ -90,6 +91,7 @@ function radioProgramsUrl(radioId, limit) {
 function createPodcastSearch(ctx, deps) {
   const splayer = ctx.splayer;
   const blockArtist = deps && deps.blockArtist ? deps.blockArtist : null;
+  const single = createSingleFlight();
 
   async function awaitBlockArtistReady() {
     if (!blockArtist || typeof blockArtist.ready !== "function") return;
@@ -123,7 +125,7 @@ function createPodcastSearch(ctx, deps) {
     if (!program || !program.mainSong) return null;
     const rawId = program.mainSong.id;
     if (rawId === undefined || rawId === null) return null;
-    const id = String(rawId);
+    const id = String(rawId).trim();
     if (!id || id === "0") return null;
     const dj = program.dj && program.dj.nickname ? program.dj.nickname : "";
     const radioName = program.radio && program.radio.name ? program.radio.name : "";
@@ -137,10 +139,9 @@ function createPodcastSearch(ctx, deps) {
       album: radioName || "",
       durationMs: durationMs,
     };
-    const radioId = radio && radio.id;
-    if (radioId !== undefined && radioId !== null && String(radioId) !== "") {
-      candidate.radioId = String(radioId);
-    }
+    const rawRadioId = radio && radio.id;
+    const radioId = rawRadioId === undefined || rawRadioId === null ? "" : String(rawRadioId).trim();
+    if (radioId) candidate.radioId = radioId;
     if (cover) candidate.cover = cover;
     return candidate;
   }
@@ -182,8 +183,8 @@ function createPodcastSearch(ctx, deps) {
   async function onMusicSearch(req) {
     const keyword = String((req && req.keyword) || "").trim();
     if (!keyword) return { list: [] };
-    const page = Math.max(1, Number(req && req.page) || 1);
-    const hostLimit = Math.min(MAX_HOST_LIMIT, Math.max(1, Number(req && req.limit) || 20));
+    const page = Math.max(1, Math.floor(Number(req && req.page) || 1));
+    const hostLimit = Math.min(MAX_HOST_LIMIT, Math.max(1, Math.floor(Number(req && req.limit) || 20)));
     const queryLimit = Math.min(hostLimit, MAX_QUERY_LIMIT);
     const offset = (page - 1) * queryLimit;
 
@@ -240,7 +241,13 @@ function createPodcastSearch(ctx, deps) {
     }
 
     const rawTotal = searchResult.count;
-    const total = rawTotal === undefined || rawTotal === null ? list.length : rawTotal;
+    let total = list.length;
+    if (typeof rawTotal === "number" && Number.isFinite(rawTotal) && rawTotal >= 0) {
+      total = Math.floor(rawTotal);
+    } else if (typeof rawTotal === "string" && rawTotal.trim() !== "") {
+      const parsed = Number(rawTotal);
+      if (Number.isFinite(parsed) && parsed >= 0) total = Math.floor(parsed);
+    }
     const hasMore = offset + queryLimit < total;
     return { list: list, total: total, hasMore: hasMore };
   }
@@ -295,70 +302,76 @@ function createPodcastSearch(ctx, deps) {
 
   async function onMenuClick(menuId, track) {
     if (menuId !== MENU.podcastLatest) return null;
-    try {
-      if (!track || track.source !== "plugin") return { toast: "这首歌不支持" };
-      const plugin = track.plugin || null;
-      if (!plugin || plugin.pluginId !== PLUGIN_ID || plugin.source !== SOURCE_KEY) {
-        return { toast: "这首歌不支持" };
-      }
-      const musicInfo = plugin.musicInfo || null;
-      const rawRadioId = musicInfo && musicInfo.radioId;
-      const radioId = rawRadioId === undefined || rawRadioId === null ? "" : String(rawRadioId).trim();
-      if (!radioId) return { toast: "这首歌不支持" };
-
-      let programs;
+    return single.run(async function () {
       try {
-        programs = await fetchPrograms(radioId, LATEST_PROGRAM_LIMIT);
-      } catch (error) {
-        warn("[toolkit] podcast: latest programs failed", error);
-        return { toast: "获取节目失败" };
-      }
-      if (!Array.isArray(programs) || !programs.length) return { toast: "没找到最新节目" };
-
-      await awaitBlockArtistReady();
-      const seedId = musicInfo.id == null ? "" : String(musicInfo.id);
-      const mapped = programs
-        .map(function (program) { return program && program.mainSong ? program.mainSong : null; })
-        .filter(function (song) { return song && song.id != null && String(song.id).trim() !== ""; })
-        .map(mapSongToTrack)
-        .filter(function (item) { return item.id && item.id !== seedId; })
-        .slice(0, LATEST_PROGRAM_LIMIT);
-      const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
-      if (!tracks.length) return { toast: "没找到最新节目" };
-
-      // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
-      let existingIds = null;
-      try {
-        if (splayer.player && typeof splayer.player.getQueue === "function") {
-          const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
-          const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
-          existingIds = queueTracks.map(function (item) {
-            return item && item.id != null ? String(item.id) : "";
-          });
+        if (!track || track.source !== "plugin") return { toast: "这首歌不支持" };
+        const plugin = track.plugin || null;
+        if (!plugin || plugin.pluginId !== PLUGIN_ID || plugin.source !== SOURCE_KEY) {
+          return { toast: "这首歌不支持" };
         }
+        const musicInfo = plugin.musicInfo || null;
+        const rawRadioId = musicInfo && musicInfo.radioId;
+        const radioId = rawRadioId === undefined || rawRadioId === null ? "" : String(rawRadioId).trim();
+        if (!radioId) return { toast: "这首歌不支持" };
+
+        let programs;
+        try {
+          programs = await fetchPrograms(radioId, LATEST_PROGRAM_LIMIT);
+        } catch (error) {
+          warn("[toolkit] podcast: latest programs failed", error);
+          return { toast: "获取最新节目失败" };
+        }
+        if (!Array.isArray(programs) || !programs.length) return { toast: "没找到最新节目" };
+
+        await awaitBlockArtistReady();
+        const seedId = musicInfo.id == null ? "" : String(musicInfo.id).trim();
+        const mapped = programs
+          .map(function (program) { return program && program.mainSong ? program.mainSong : null; })
+          .filter(function (song) {
+            if (!song || song.id == null) return false;
+            const id = String(song.id).trim();
+            return id !== "" && id !== "0";
+          })
+          .map(mapSongToTrack)
+          .filter(function (item) { return item.id && item.id !== seedId; })
+          .slice(0, LATEST_PROGRAM_LIMIT);
+        const tracks = mapped.filter(function (item) { return !isBlockedArtistTrack(item); });
+        if (!tracks.length) return { toast: "没找到最新节目" };
+
+        // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+        let existingIds = null;
+        try {
+          if (splayer.player && typeof splayer.player.getQueue === "function") {
+            const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+            const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+            existingIds = queueTracks.map(function (item) {
+              return item && item.id != null ? String(item.id) : "";
+            });
+          }
+        } catch (error) {
+          existingIds = null;
+        }
+
+        if (existingIds) {
+          const existing = new Set(existingIds);
+          const fresh = tracks.filter(function (item) {
+            return !existing.has(String(item.id));
+          });
+          if (!fresh.length) return { toast: "最新节目已在队列" };
+          await splayer.player.addToQueue(fresh, "next");
+          return { toast: "已加入 " + fresh.length + " 期节目" };
+        }
+
+        // 查队列失败：回退到宿主返回的提交数
+        const result = await splayer.player.addToQueue(tracks, "next");
+        const count = result && typeof result.count === "number" ? result.count : 0;
+        if (count > 0) return { toast: "已加入 " + count + " 期节目" };
+        return { toast: "最新节目已在队列" };
       } catch (error) {
-        existingIds = null;
+        warn("[toolkit] podcast: latest failed", error);
+        return { toast: "获取最新节目失败" };
       }
-
-      if (existingIds) {
-        const existing = new Set(existingIds);
-        const fresh = tracks.filter(function (item) {
-          return !existing.has(String(item.id));
-        });
-        if (!fresh.length) return { toast: "最新节目已在队列" };
-        await splayer.player.addToQueue(fresh, "next");
-        return { toast: "已加入 " + fresh.length + " 期节目" };
-      }
-
-      // 查队列失败：回退到宿主返回的提交数
-      const result = await splayer.player.addToQueue(tracks, "next");
-      const count = result && typeof result.count === "number" ? result.count : 0;
-      if (count > 0) return { toast: "已加入 " + count + " 期节目" };
-      return { toast: "最新节目已在队列" };
-    } catch (error) {
-      warn("[toolkit] podcast: latest failed", error);
-      return { toast: "获取节目失败" };
-    }
+    });
   }
 
   /** 插件源声明：无开关设置，始终可用；候选恒带 cover，不声明 musicPic */
