@@ -47,7 +47,7 @@ function manifest() {
     " * @author kxin",
     " * @homepage https://github.com/kuailiaojie/splayer-next-toolkit",
     " * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js",
-    " * @changelog v2.2.0：新增「歌手热门歌曲」——歌曲菜单一键把当前网易云歌手的 20 首热门歌加入队列（自动去重，不新增权限与设置项）",
+    " * @changelog v2.3.0：新增「电台最新节目」——播客曲目菜单一键把当前电台最新 10 期节目加入队列（自动去重；不新增权限与设置项）",
     " * @apiLevel " + API_LEVEL,
     " * @grant " + GRANT.join(" "),
     " */",

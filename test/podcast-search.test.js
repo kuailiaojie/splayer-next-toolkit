@@ -9,7 +9,7 @@
  */
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createFakeHost } = require("./helpers/fake-host");
+const { createFakeHost, makeTrack } = require("./helpers/fake-host");
 const {
   createPodcastSearch,
   SOURCE_KEY,
@@ -17,6 +17,7 @@ const {
   PROGRAM_URL,
 } = require("../src/features/podcast-search");
 const { createToolkit } = require("../src/index");
+const { MENU, PLUGIN_ID } = require("../src/core/constants");
 
 function jsonResponse(body, status) {
   return { status: status === undefined ? 200 : status, headers: {}, body: body };
@@ -167,6 +168,7 @@ test("播客搜索：200 响应映射候选字段，cover 统一 https 化（blu
       singer: "主播甲",
       album: "电台甲",
       durationMs: 123456,
+      radioId: "11",
       cover: "https://p1.music.126.net/blur-1.jpg",
     },
     {
@@ -175,6 +177,7 @@ test("播客搜索：200 响应映射候选字段，cover 统一 https 化（blu
       singer: "主播11",
       album: "电台11",
       durationMs: 180002,
+      radioId: "11",
       cover: "https://p1.music.126.net/cover-2.jpg",
     },
     {
@@ -183,6 +186,7 @@ test("播客搜索：200 响应映射候选字段，cover 统一 https 化（blu
       singer: "主播22",
       album: "电台22",
       durationMs: 180003,
+      radioId: "22",
       cover: "https://p1.music.126.net/radio-22.jpg",
     },
   ]);
@@ -503,4 +507,322 @@ test("index 集成：注册 toolkit-podcast 源，musicSearch/musicUrl/musicLyri
     { lyric: "" },
   );
   assert.equal(host._test.calls.api.length, apiCallsBefore, "非播客源不调用网易云 api.call");
+});
+
+
+/* ---------- v2.3.0 电台最新节目 ---------- */
+
+function makeSong(id, name, picUrl) {
+  return {
+    id: id,
+    name: name || "歌曲" + id,
+    duration: 180000 + Number(id || 0),
+    artists: [{ id: 7, name: "主播甲" }],
+    album: {
+      id: 10,
+      name: "电台11",
+      picUrl: picUrl || "https://p1.music.126.net/song.jpg",
+    },
+    fee: 1,
+    mark: 1 << 20,
+    alia: ["别名"],
+  };
+}
+
+function podcastTrack(info, overrides) {
+  return makeTrack(Object.assign(
+    {
+      id: "plugin-1",
+      source: "plugin",
+      title: "当前节目",
+      plugin: {
+        pluginId: PLUGIN_ID,
+        source: SOURCE_KEY,
+        musicInfo: Object.assign({ id: "9999", radioId: 11, name: "当前节目" }, info || {}),
+      },
+    },
+    overrides || {},
+  ));
+}
+
+test("播客搜索：toCandidate 携带 radioId，radio 无 id 时省略", () => {
+  const { podcast } = bootPodcast();
+  const withId = podcast.toCandidate(makeProgram(1, 101, 11), makeRadio(22));
+  assert.equal(withId.radioId, "22");
+  assert.equal(typeof withId.radioId, "string");
+
+  for (const radio of [{ name: "无 id 电台" }, { id: null, name: "空 id" }, { id: "", name: "空串" }, null, undefined]) {
+    const candidate = podcast.toCandidate(makeProgram(1, 101, 11), radio);
+    assert.equal(Object.prototype.hasOwnProperty.call(candidate, "radioId"), false, "无 id 电台不应带 radioId");
+    assert.equal(candidate.radioId, undefined);
+  }
+});
+
+test("播客搜索：fetchPrograms 支持 limit 参数（默认 2，显式 10）", async () => {
+  const router = makeRouter({ programs: { 33: [makeProgram(1, 501, 33)] } });
+  const { podcast, t } = bootPodcast(router.handler);
+
+  const def = await podcast.fetchPrograms(33);
+  assert.equal(def.length, 1);
+  const first = new URL(t.calls.request[0].url);
+  assert.equal(first.origin + first.pathname, PROGRAM_URL);
+  assert.equal(first.searchParams.get("radioId"), "33");
+  assert.equal(first.searchParams.get("limit"), "2");
+  assert.equal(first.searchParams.get("offset"), "0");
+
+  await podcast.fetchPrograms(33, 10);
+  const second = new URL(t.calls.request[1].url);
+  assert.equal(second.searchParams.get("radioId"), "33");
+  assert.equal(second.searchParams.get("limit"), "10");
+  assert.equal(second.searchParams.get("offset"), "0");
+});
+
+test("电台最新节目：菜单项 id/label/sources 恰为 [plugin]，经 index 注册为第 7 项", () => {
+  const host = createFakeHost();
+  const tk = createToolkit({ splayer: host });
+  tk.start();
+  assert.equal(MENU.podcastLatest, "podcastLatest");
+  assert.deepEqual(tk.podcast.menus(), [{
+    id: MENU.podcastLatest,
+    label: "电台最新节目",
+    sources: ["plugin"],
+  }]);
+  const all = tk.buildMenus();
+  assert.equal(all.length, 7);
+  assert.deepEqual(all[6], { id: MENU.podcastLatest, label: "电台最新节目", sources: ["plugin"] });
+  assert.deepEqual(all.map((m) => m.label), [
+    "复制热门评论",
+    "相似歌曲",
+    "屏蔽这首歌",
+    "开启相似漫游",
+    "复制队列歌单",
+    "歌手热门歌曲",
+    "电台最新节目",
+  ]);
+  const reg = host._test.registrations[0];
+  assert.equal(reg.menus.length, 7);
+  assert.deepEqual(reg.menus[6], { id: MENU.podcastLatest, label: "电台最新节目", sources: ["plugin"] });
+});
+
+test("电台最新节目：点击流程取 limit=10 节目、映射 Track、剔除种子与队列已有并提示实际数量", async () => {
+  const pic = "https://p1.music.126.net/song.jpg";
+  const programs = [];
+  programs.push(makeProgram(1, 9999, 11, { name: "当前节目", mainSong: makeSong(9999, "当前节目", pic) }));
+  programs.push(makeProgram(2, null, 11, { name: "无 id", mainSong: { id: null, name: "无 id" } }));
+  for (let i = 1; i <= 11; i++) {
+    programs.push(makeProgram(100 + i, 1000 + i, 11, {
+      name: "第" + i + "期",
+      mainSong: makeSong(1000 + i, "第" + i + "期", pic),
+    }));
+  }
+
+  const host = createFakeHost();
+  const tk = createToolkit({ splayer: host });
+  tk.start();
+  const route = makeRouter({ programs: { 11: programs } });
+  host._test.setRequestHandler(route.handler);
+  host._test.setGetQueueResult({
+    tracks: [makeTrack({ id: "1001" }), makeTrack({ id: "1003" })],
+    total: 2,
+    currentIndex: 0,
+    offset: 0,
+  });
+
+  const res = await host._test.clickMenu(MENU.podcastLatest, podcastTrack());
+  assert.deepEqual(res, { toast: "已加入 8 期节目" });
+  assert.equal(host._test.calls.request.length, 1);
+  const parsed = new URL(host._test.calls.request[0].url);
+  assert.equal(parsed.origin + parsed.pathname, PROGRAM_URL);
+  assert.equal(parsed.searchParams.get("radioId"), "11");
+  assert.equal(parsed.searchParams.get("limit"), "10");
+  assert.equal(parsed.searchParams.get("offset"), "0");
+  assert.equal(host._test.calls.request[0].options.responseType, "json");
+  assert.equal(host._test.calls.request[0].options.timeout, 10000);
+  assert.deepEqual(host._test.calls.getQueue, [{ limit: 100, offset: 0 }]);
+  assert.equal(host._test.calls.addToQueue.length, 1);
+  assert.equal(host._test.calls.addToQueue[0].position, "next");
+  const tracks = host._test.calls.addToQueue[0].tracks;
+  assert.deepEqual(tracks.map((t) => t.id), ["1002", "1004", "1005", "1006", "1007", "1008", "1009", "1010"]);
+  assert.equal(tracks.some((t) => t.id === "9999"), false, "应剔除当前节目种子");
+  assert.equal(tracks.some((t) => t.id === "1011"), false, "超出 10 期应截断");
+  assert.equal(tracks.some((t) => t.id === "1001" || t.id === "1003"), false, "应剔除队列已有");
+
+  const first = tracks[0];
+  assert.deepEqual(first, {
+    id: "1002",
+    source: "netease",
+    title: "第2期",
+    comment: "别名",
+    artists: [{ id: "7", name: "主播甲" }],
+    album: { id: "10", name: "电台11", cover: pic + "?param=300y300" },
+    duration: 181002,
+    cover: pic + "?param=300y300",
+    coverOriginal: pic + "?param=1024y1024",
+    fee: 1,
+    explicit: true,
+  });
+  assert.equal(host._test.log.warn.length, 0);
+});
+
+test("电台最新节目：全部已在队列时提示最新节目已在队列且不调用 addToQueue", async () => {
+  const router = makeRouter({
+    programs: {
+      11: [
+        makeProgram(1, 2001, 11, { mainSong: makeSong(2001) }),
+        makeProgram(2, 2002, 11, { mainSong: makeSong(2002) }),
+      ],
+    },
+  });
+  const { host, podcast } = bootPodcast(router.handler);
+  host._test.setGetQueueResult({
+    tracks: [makeTrack({ id: "2001" }), makeTrack({ id: "2002" })],
+    total: 2,
+    currentIndex: 0,
+    offset: 0,
+  });
+
+  const res = await podcast.onMenuClick(MENU.podcastLatest, podcastTrack());
+  assert.deepEqual(res, { toast: "最新节目已在队列" });
+  assert.equal(host._test.calls.getQueue.length, 1);
+  assert.equal(host._test.calls.addToQueue.length, 0);
+  assert.equal(host._test.log.warn.length, 0);
+});
+
+test("电台最新节目：getQueue 抛错时回退提交数（count > 0 与 count = 0）", async () => {
+  {
+    const router = makeRouter({
+      programs: {
+        11: [
+          makeProgram(1, 3001, 11, { mainSong: makeSong(3001) }),
+          makeProgram(2, 3002, 11, { mainSong: makeSong(3002) }),
+          makeProgram(3, 3003, 11, { mainSong: makeSong(3003) }),
+        ],
+      },
+    });
+    const { host, podcast } = bootPodcast(router.handler);
+    host._test.setGetQueueResult(new Error("queue timeout"));
+    host._test.setAddToQueueResult({ count: 7 });
+
+    const res = await podcast.onMenuClick(MENU.podcastLatest, podcastTrack());
+    assert.deepEqual(res, { toast: "已加入 7 期节目" });
+    assert.equal(host._test.calls.getQueue.length, 1);
+    assert.equal(host._test.calls.addToQueue.length, 1);
+    assert.equal(host._test.calls.addToQueue[0].position, "next");
+    assert.equal(host._test.calls.addToQueue[0].tracks.length, 3);
+    assert.equal(host._test.log.warn.length, 0, "回退成功不算失败");
+  }
+  {
+    const router = makeRouter({
+      programs: { 11: [makeProgram(1, 3101, 11, { mainSong: makeSong(3101) })] },
+    });
+    const { host, podcast } = bootPodcast(router.handler);
+    host._test.setGetQueueResult(new Error("queue timeout"));
+    host._test.setAddToQueueResult({ count: 0 });
+
+    const res = await podcast.onMenuClick(MENU.podcastLatest, podcastTrack());
+    assert.deepEqual(res, { toast: "最新节目已在队列" });
+    assert.equal(host._test.calls.addToQueue.length, 1);
+    assert.equal(host._test.log.warn.length, 0);
+  }
+});
+
+test("电台最新节目：防御校验、空节目、请求失败与非目标菜单", async () => {
+  // 非 plugin / pluginId 不匹配 / source 不匹配 / 无 radioId
+  {
+    const { host, podcast } = bootPodcast();
+    const badTracks = [
+      null,
+      makeTrack({ source: "netease" }),
+      makeTrack({ source: "local" }),
+      makeTrack({ source: "plugin" }),
+      podcastTrack({}, { plugin: { pluginId: "other.plugin", source: SOURCE_KEY, musicInfo: { id: "1", radioId: 11 } } }),
+      podcastTrack({}, { plugin: { pluginId: PLUGIN_ID, source: "toolkit-lyric", musicInfo: { id: "1", radioId: 11 } } }),
+      podcastTrack({}, { plugin: { pluginId: PLUGIN_ID, source: SOURCE_KEY } }),
+      podcastTrack({}, { plugin: { pluginId: PLUGIN_ID, source: SOURCE_KEY, musicInfo: null } }),
+      podcastTrack({ radioId: undefined }),
+      podcastTrack({ radioId: null }),
+      podcastTrack({ radioId: "" }),
+      podcastTrack({ radioId: "   " }),
+    ];
+    for (const track of badTracks) {
+      assert.deepEqual(await podcast.onMenuClick(MENU.podcastLatest, track), { toast: "这首歌不支持" });
+    }
+    assert.equal(host._test.calls.request.length, 0);
+    assert.equal(host._test.calls.getQueue.length, 0);
+    assert.equal(host._test.calls.addToQueue.length, 0);
+    assert.equal(host._test.log.warn.length, 0);
+  }
+
+  // 节目空 / 只有无效节目或种子
+  {
+    const emptyRouter = makeRouter({ programs: { 11: [] } });
+    const { host, podcast } = bootPodcast(emptyRouter.handler);
+    assert.deepEqual(await podcast.onMenuClick(MENU.podcastLatest, podcastTrack()), { toast: "没找到最新节目" });
+    assert.equal(host._test.calls.getQueue.length, 0);
+    assert.equal(host._test.calls.addToQueue.length, 0);
+    assert.equal(host._test.log.warn.length, 0);
+  }
+  {
+    const seedOnly = makeRouter({
+      programs: {
+        11: [
+          makeProgram(1, 9999, 11, { mainSong: makeSong(9999) }),
+          makeProgram(2, null, 11, { mainSong: { id: null } }),
+        ],
+      },
+    });
+    const { host, podcast } = bootPodcast(seedOnly.handler);
+    assert.deepEqual(await podcast.onMenuClick(MENU.podcastLatest, podcastTrack()), { toast: "没找到最新节目" });
+    assert.equal(host._test.calls.getQueue.length, 0);
+    assert.equal(host._test.calls.addToQueue.length, 0);
+    assert.equal(host._test.log.warn.length, 0);
+  }
+
+  // fetchPrograms 抛错 / 非 2xx
+  for (const outcome of [new Error("network down"), jsonResponse({ code: 200, programs: [] }, 500)]) {
+    const router = makeRouter({ programs: { 11: outcome } });
+    const { host, podcast } = bootPodcast(router.handler);
+    const res = await podcast.onMenuClick(MENU.podcastLatest, podcastTrack());
+    assert.deepEqual(res, { toast: "获取节目失败" });
+    assert.equal(host._test.log.warn.length, 1);
+    assert.match(String(host._test.log.warn[0][0]), /podcast/);
+    assert.equal(host._test.calls.getQueue.length, 0);
+    assert.equal(host._test.calls.addToQueue.length, 0);
+  }
+
+  // 非目标菜单返回 null 且不发请求
+  {
+    const { host, podcast } = bootPodcast();
+    assert.equal(await podcast.onMenuClick("nope", podcastTrack()), null);
+    assert.equal(await podcast.onMenuClick(MENU.similarSongs, podcastTrack()), null);
+    assert.equal(host._test.calls.request.length, 0);
+    assert.equal(host._test.log.warn.length, 0);
+  }
+});
+
+test("电台最新节目：非目标菜单经 index 返回 {} 且不发请求；入队异常兜底不抛给宿主", async () => {
+  const host = createFakeHost();
+  const tk = createToolkit({ splayer: host });
+  tk.start();
+  const router = makeRouter({
+    programs: {
+      11: [
+        makeProgram(1, 4001, 11, { mainSong: makeSong(4001) }),
+        makeProgram(2, 4002, 11, { mainSong: makeSong(4002) }),
+      ],
+    },
+  });
+  host._test.setRequestHandler(router.handler);
+
+  assert.deepEqual(await host._test.clickMenu("nope", podcastTrack()), {});
+  assert.equal(host._test.calls.request.length, 0);
+
+  host._test.setGetQueueResult({ tracks: [], total: 0, currentIndex: -1, offset: 0 });
+  host._test.setAddToQueueResult(function () {
+    throw new Error("enqueue failed");
+  });
+  const res = await host._test.clickMenu(MENU.podcastLatest, podcastTrack());
+  assert.deepEqual(res, { toast: "获取节目失败" });
+  assert.equal(host._test.log.warn.length, 1);
+  assert.match(String(host._test.log.warn[0][0]), /podcast/);
 });

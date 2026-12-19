@@ -1,12 +1,12 @@
 /**
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
- * @version 2.2.0
+ * @version 2.3.0
  * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词与封面缺失时联网补全、音量上限与夜间限制
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
- * @changelog v2.2.0：新增「歌手热门歌曲」——歌曲菜单一键把当前网易云歌手的 20 首热门歌加入队列（自动去重，不新增权限与设置项）
+ * @changelog v2.3.0：新增「电台最新节目」——播客曲目菜单一键把当前电台最新 10 期节目加入队列（自动去重；不新增权限与设置项）
  * @apiLevel 5
  * @grant network control ui api
  */
@@ -42,17 +42,17 @@
   // ---- core/constants.js ----
   __define("core/constants.js", function (module, exports, __load) {
     "use strict";
-    
+
     /**
      * 插件常量：ID、版本、设置键、菜单 ID。
      * 所有功能模块共用，避免各自硬编码字符串。
      */
     const PLUGIN_ID = "kxin.splayer-next-toolkit";
-    const PLUGIN_VERSION = "2.2.0";
-    
+    const PLUGIN_VERSION = "2.3.0";
+
     /** 宿主 API 级别：musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5 */
     const API_LEVEL = 5;
-    
+
     /** 设置键（只保留 Next 没有的能力；默认值合理的细节不暴露为设置） */
     const SETTING = Object.freeze({
       lyricEnabled: "lyricEnabled",
@@ -63,8 +63,8 @@
       volumeNightEnabled: "volumeNightEnabled",
       volumeNightRange: "volumeNightRange",
     });
-    
-    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单、歌手热门歌曲 */
+
+    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单、歌手热门歌曲、电台最新节目 */
     const MENU = Object.freeze({
       commentCopyHot: "commentCopyHot",
       similarSongs: "similarSongs",
@@ -72,8 +72,9 @@
       blockTrack: "blockTrack",
       copyQueue: "copyQueue",
       artistHot: "artistHot",
+      podcastLatest: "podcastLatest",
     });
-    
+
     module.exports = {
       PLUGIN_ID,
       PLUGIN_VERSION,
@@ -1482,10 +1483,17 @@
      * 播放走本模块的 musicUrl（内部用宿主 api.call 调网易云 song_url，复用宿主加密与登录态），
      * 歌词走 musicLyric（宿主 api.call 调网易云 lyric；电台节目多数没有歌词，返回空属正常）。
      * 候选自带 cover（网易云 http 图片统一转 https），不声明 musicPic。
+     * v2.3.0 起同时贡献「电台最新节目」菜单：播客曲目候选携带扩展字段 radioId，
+     * 菜单点击时读取 track.plugin.musicInfo.radioId，取当前电台最新 10 期节目映射为
+     * 宿主网易云 Track 并入队（播放仍走宿主官方音源管线）。
      *
-     * 用到的宿主方法：register.sources(1)、on("musicSearch"/"musicUrl"/"musicLyric")(1/5)、
-     * request(1, network)、api.call(4, api)。
+     * 用到的宿主方法：register.sources(1)、register.menus(2, ui)、on("menuClick")(2, ui)、
+     * on("musicSearch"/"musicUrl"/"musicLyric")(1/5)、request(1, network)、api.call(4, api)、
+     * player.getQueue(5, control)、player.addToQueue(4, control)。
      */
+    const { MENU, PLUGIN_ID } = __load("../core/constants");
+    const { mapSongToTrack } = __load("./similar-songs");
+
     const SOURCE_KEY = "toolkit-podcast";
     const SOURCE_NAME = "Toolkit 播客（网易云）";
     const SEARCH_URL = "https://music.163.com/api/search/get/web";
@@ -1493,6 +1501,7 @@
     const SEARCH_TYPE = 1009;
     const SEARCH_TIMEOUT = 10000;
     const PROGRAM_LIMIT = 2;
+    const LATEST_PROGRAM_LIMIT = 10;
     const MAX_HOST_LIMIT = 50;
     const MAX_QUERY_LIMIT = 20;
     const MAX_CONCURRENCY = 5;
@@ -1545,10 +1554,11 @@
       return results;
     }
 
-    function radioProgramsUrl(radioId) {
+    function radioProgramsUrl(radioId, limit) {
+      const count = limit === undefined || limit === null ? PROGRAM_LIMIT : limit;
       const query = new URLSearchParams({
         radioId: String(radioId),
-        limit: String(PROGRAM_LIMIT),
+        limit: String(count),
         offset: "0",
       });
       return PROGRAM_URL + "?" + query.toString();
@@ -1585,6 +1595,10 @@
           album: radioName || "",
           durationMs: durationMs,
         };
+        const radioId = radio && radio.id;
+        if (radioId !== undefined && radioId !== null && String(radioId) !== "") {
+          candidate.radioId = String(radioId);
+        }
         if (cover) candidate.cover = cover;
         return candidate;
       }
@@ -1611,8 +1625,8 @@
         };
       }
 
-      async function fetchPrograms(radioId) {
-        const response = await splayer.request(radioProgramsUrl(radioId), {
+      async function fetchPrograms(radioId, limit) {
+        const response = await splayer.request(radioProgramsUrl(radioId, limit), {
           responseType: "json",
           timeout: SEARCH_TIMEOUT,
         });
@@ -1728,6 +1742,81 @@
         }
       }
 
+      /** 歌曲菜单：仅对播客来源（source === "plugin"）显示 */
+      function menus() {
+        return [{
+          id: MENU.podcastLatest,
+          label: "电台最新节目",
+          sources: ["plugin"],
+        }];
+      }
+
+      async function onMenuClick(menuId, track) {
+        if (menuId !== MENU.podcastLatest) return null;
+        try {
+          if (!track || track.source !== "plugin") return { toast: "这首歌不支持" };
+          const plugin = track.plugin || null;
+          if (!plugin || plugin.pluginId !== PLUGIN_ID || plugin.source !== SOURCE_KEY) {
+            return { toast: "这首歌不支持" };
+          }
+          const musicInfo = plugin.musicInfo || null;
+          const rawRadioId = musicInfo && musicInfo.radioId;
+          const radioId = rawRadioId === undefined || rawRadioId === null ? "" : String(rawRadioId).trim();
+          if (!radioId) return { toast: "这首歌不支持" };
+
+          let programs;
+          try {
+            programs = await fetchPrograms(radioId, LATEST_PROGRAM_LIMIT);
+          } catch (error) {
+            warn("[toolkit] podcast: latest programs failed", error);
+            return { toast: "获取节目失败" };
+          }
+          if (!Array.isArray(programs) || !programs.length) return { toast: "没找到最新节目" };
+
+          const seedId = musicInfo.id == null ? "" : String(musicInfo.id);
+          const tracks = programs
+            .map(function (program) { return program && program.mainSong ? program.mainSong : null; })
+            .filter(function (song) { return song && song.id != null && String(song.id).trim() !== ""; })
+            .map(mapSongToTrack)
+            .filter(function (item) { return item.id && item.id !== seedId; })
+            .slice(0, LATEST_PROGRAM_LIMIT);
+          if (!tracks.length) return { toast: "没找到最新节目" };
+
+          // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+          let existingIds = null;
+          try {
+            if (splayer.player && typeof splayer.player.getQueue === "function") {
+              const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+              const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+              existingIds = queueTracks.map(function (item) {
+                return item && item.id != null ? String(item.id) : "";
+              });
+            }
+          } catch (error) {
+            existingIds = null;
+          }
+
+          if (existingIds) {
+            const existing = new Set(existingIds);
+            const fresh = tracks.filter(function (item) {
+              return !existing.has(String(item.id));
+            });
+            if (!fresh.length) return { toast: "最新节目已在队列" };
+            await splayer.player.addToQueue(fresh, "next");
+            return { toast: "已加入 " + fresh.length + " 期节目" };
+          }
+
+          // 查队列失败：回退到宿主返回的提交数
+          const result = await splayer.player.addToQueue(tracks, "next");
+          const count = result && typeof result.count === "number" ? result.count : 0;
+          if (count > 0) return { toast: "已加入 " + count + " 期节目" };
+          return { toast: "最新节目已在队列" };
+        } catch (error) {
+          warn("[toolkit] podcast: latest failed", error);
+          return { toast: "获取节目失败" };
+        }
+      }
+
       /** 插件源声明：无开关设置，始终可用；候选恒带 cover，不声明 musicPic */
       function sources() {
         return {
@@ -1740,9 +1829,12 @@
 
       return {
         sources: sources,
+        menus: menus,
+        onMenuClick: onMenuClick,
         onMusicSearch: onMusicSearch,
         onMusicUrl: onMusicUrl,
         onMusicLyric: onMusicLyric,
+        fetchPrograms: fetchPrograms,
         toCandidate: toCandidate,
         SOURCE_KEY: SOURCE_KEY,
         SOURCE_NAME: SOURCE_NAME,
@@ -1750,6 +1842,7 @@
         PROGRAM_URL: PROGRAM_URL,
         LEVEL_MAP: LEVEL_MAP,
         MAX_CONCURRENCY: MAX_CONCURRENCY,
+        LATEST_PROGRAM_LIMIT: LATEST_PROGRAM_LIMIT,
       };
     }
 
@@ -1761,6 +1854,7 @@
       PROGRAM_URL,
       LEVEL_MAP,
       MAX_CONCURRENCY,
+      LATEST_PROGRAM_LIMIT,
     };
 
   });
@@ -2972,11 +3066,11 @@
   // ---- index.js ----
   __define("index.js", function (module, exports, __load) {
     "use strict";
-    
+
     /**
      * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
      * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
-     * 屏蔽歌曲、复制队列歌单、歌手热门歌曲、评论全屏、播客搜索）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+     * 屏蔽歌曲、复制队列歌单、歌手热门歌曲、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
      */
     const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = __load("./core/constants");
     const { createVolumeLimiter } = __load("./features/volume-limiter");
@@ -2990,7 +3084,7 @@
     const { createPodcastSearch } = __load("./features/podcast-search");
     const { createQueueExport } = __load("./features/queue-export");
     const { createArtistHot } = __load("./features/artist-hot");
-    
+
     /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
     function buildSettings() {
       return [
@@ -3047,7 +3141,7 @@
         },
       ];
     }
-    
+
     /**
      * 创建插件实例。ctx 可注入假宿主；commentFullscreenTransport 仅供测试注入。
      * 返回各功能实例，供测试直接调用。
@@ -3059,7 +3153,7 @@
       else if (ctx.clock && typeof ctx.clock.now === "function") {
         context.now = function () { return ctx.clock.now(); };
       }
-    
+
       const limiter = createVolumeLimiter(context);
       const comments = createCommentTools(context);
       const lyric = createLyricFallback(context);
@@ -3069,27 +3163,28 @@
       const fullscreen = createCommentFullscreen(context, {
         transport: ctx.commentFullscreenTransport,
       });
-    
+
       const blacklist = createBlacklist(context);
       const queueExport = createQueueExport(context);
       const artistHot = createArtistHot(context);
       let roam = null;
-    
-      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲（共 6 项） */
+
+      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目（共 7 项） */
       function buildMenus() {
         return comments.menus()
           .concat(similar.menus())
           .concat(blacklist.menus())
           .concat(roam.menus())
           .concat(queueExport.menus())
-          .concat(artistHot.menus());
+          .concat(artistHot.menus())
+          .concat(podcast.menus());
       }
-    
+
       /** 汇总元数据扩展源 */
       function buildSources() {
         return Object.assign({}, lyric.sources(), cover.sources(), podcast.sources());
       }
-    
+
       /** 统一注册 / 重新注册：二次 register 会把最新 menus 推给宿主，用于刷新漫游菜单文案 */
       function registerAll() {
         splayer.register({
@@ -3100,10 +3195,10 @@
           menus: buildMenus(),
         });
       }
-    
+
       context.reRegister = registerAll;
       roam = createSimilarRoam(context, { similar: similar, blacklist: blacklist });
-    
+
       async function onMenuClick(req) {
         const menuId = req && req.menuId;
         const track = (req && req.track) || null;
@@ -3118,9 +3213,11 @@
         const queueRes = await queueExport.onMenuClick(menuId, track);
         if (queueRes) return queueRes;
         const artistHotRes = await artistHot.onMenuClick(menuId, track);
-        return artistHotRes || {};
+        if (artistHotRes) return artistHotRes;
+        const podcastRes = await podcast.onMenuClick(menuId, track);
+        return podcastRes || {};
       }
-    
+
       function onSettingChange(key, value) {
         switch (key) {
           case SETTING.volumeEnabled:
@@ -3136,7 +3233,7 @@
             break;
         }
       }
-    
+
       function start() {
         registerAll();
         Object.keys(SETTING).forEach(function (name) {
@@ -3144,9 +3241,9 @@
             onSettingChange(SETTING[name], value);
           });
         });
-    
+
         roam.start();
-    
+
         // 唯一 trackChange 订阅点：先限流，再屏蔽（跳过的曲目不再触发漫游补队），再漫游
         splayer.player.on("trackChange", function (data) {
           limiter.onTrackChange(data);
@@ -3172,7 +3269,7 @@
         splayer.player.on("playStateChange", function (data) {
           limiter.onPlayStateChange(data);
         });
-    
+
         splayer.on("menuClick", onMenuClick);
         splayer.on("musicSearch", async function (req) {
           const source = req && req.source;
@@ -3192,12 +3289,12 @@
           return { lyric: "" };
         });
         splayer.on("musicPic", function (req) { return cover.onMusicPic(req); });
-    
+
         limiter.enforce();
         fullscreen.start();
         splayer.log.info("[toolkit] ready", PLUGIN_VERSION, "apiLevel", splayer.apiLevel);
       }
-    
+
       return {
         start,
         onMenuClick,
@@ -3219,7 +3316,7 @@
         fullscreen: fullscreen,
       };
     }
-    
+
     module.exports = { createToolkit, buildSettings, PLUGIN_ID, PLUGIN_VERSION, API_LEVEL };
 
   });

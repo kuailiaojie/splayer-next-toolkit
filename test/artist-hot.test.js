@@ -54,9 +54,10 @@ test("歌手热门歌曲：菜单项 id/label/sources 正确且排在菜单第 6
     sources: ["netease"],
   }]);
   const all = tk.buildMenus();
-  assert.equal(all.length, 6);
+  assert.equal(all.length, 7);
   assert.deepEqual(all[5], { id: MENU.artistHot, label: "歌手热门歌曲", sources: ["netease"] });
-  assert.deepEqual(all.map((m) => m.label), ["复制热门评论", "相似歌曲", "屏蔽这首歌", "开启相似漫游", "复制队列歌单", "歌手热门歌曲"]);
+  assert.deepEqual(all[6], { id: MENU.podcastLatest, label: "电台最新节目", sources: ["plugin"] });
+  assert.deepEqual(all.map((m) => m.label), ["复制热门评论", "相似歌曲", "屏蔽这首歌", "开启相似漫游", "复制队列歌单", "歌手热门歌曲", "电台最新节目"]);
   assert.equal(all[5].sources.length, 1, "仅网易云曲目显示");
 });
 

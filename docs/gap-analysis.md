@@ -1,4 +1,4 @@
-# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v2.2.0 修订版）
+# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v2.3.0 修订版）
 
 > 本文取代 v1.1.0 的旧版差距分析。v1.1.0 把「定时关闭、播放历史、音量渐入、复制歌词、复制歌名/ID/链接」等当成 Next 缺失，实际 Next 1.2.1 已经内置，属于误判；v1.2.0 起这些功能全部从插件移除，只保留 Next 确实没有的能力。
 
@@ -184,6 +184,7 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 复制热门评论（歌曲菜单项之一） | 无（Next 评论弹窗只能浏览/翻页，没有一键复制热门评论） | 使用宿主 `api.call` 读取 `comment_hot`/`comment`/酷狗评论，格式化后返回 `copyText` + `toast` |
 | 复制队列歌单（歌曲菜单项之一，默认显示，不设 `sources`） | 无（Next 没有导出 / 复制当前播放队列入口，队列只能逐首操作） | 点击后通过 `player.getQueue({ limit: 100, offset })` 从 offset=0 自动翻页读取当前队列（上限 5 页 / 500 首），格式化为 `N. 歌名 - 歌手`（多歌手用 ` / ` 连接、无歌手只写歌名、空歌名跳过），返回 `copyText` + `toast`；空队列提示「队列是空的」，读取失败只记一次 `log.warn` 并提示「读取队列失败」，不抛给宿主 |
 | 歌手热门歌曲（歌曲菜单项之一，仅网易云曲目显示） | 无（Next 歌手详情页只有热门歌曲列表，歌曲右键菜单无歌手维度操作） | 取网易云曲目第一位带 id 的歌手，通过宿主 `api.call("netease", "artists", { id })` 取 `hotSongs` 前 20 首，复用 `mapSongToTrack` 映射为宿主 Track 并剔除当前曲自身；先查队列前 100 首按 id 去重，`fresh` 通过 `player.addToQueue(fresh, "next")` 插到当前曲之后，toast 报实际数量；全部已在队列时不入队；接口失败只记一次 `log.warn` 并提示「获取热门歌曲失败」，不抛给宿主；仅 `sources: ["netease"]`（QQ / 酷狗曲目没有歌手 id） |
+| 电台最新节目（歌曲菜单项之一，仅插件曲目显示） | 无（Next 没有按电台维度把最新节目加入队列的入口，插件搜索候选之前也只是可播放曲目） | 播客搜索候选在 `musicInfo` 中携带扩展字段 `radioId`（`toCandidate` 写入 `String(radio.id)`，无 id 省略）；菜单声明 `sources: ["plugin"]`，点击时校验 `track.source === "plugin"`、`pluginId`、`plugin.source` 与 `musicInfo.radioId`，不满足提示「这首歌不支持」；请求 `api/dj/program/byradio?radioId=<id>&limit=10&offset=0` 取当前电台最新 10 期，`fetchPrograms(radioId, 10)` 复用 `mapSongToTrack` 映射为宿主网易云 Track，剔除无 id、当前节目种子（同 `musicInfo.id`）后截断 10 期；先查队列前 100 首按 id 去重，`fresh` 通过 `player.addToQueue(fresh, "next")` 插到当前曲之后并提示「已加入 N 期节目」，全部已在队列时提示「最新节目已在队列」且不入队，`getQueue` 抛错回退提交数；请求失败/异常只记一次 `log.warn` 并提示「获取节目失败」，空节目提示「没找到最新节目」，不抛给宿主 |
 | 相似歌曲（歌曲菜单项之一，默认显示） | 无（Next 无相似歌曲 / 私人漫游入口，issue #533） | 点击后请求网易云相似歌曲推荐并映射为宿主 Track，通过 `player.addToQueue(tracks, "next")` 插到当前曲之后，去重后最多 20 首；QQ / 酷狗曲目先用宿主 `music.searchOnline` 匹配网易云种子 |
 | 相似漫游（歌曲菜单开关之一，默认关闭） | 无（Next 无漫游 / 相似歌曲连续播放入口，issue #533 仍 open） | 菜单点击切换开关并持久化到插件本地 `storage`（`roamEnabled`），二次 `register` 刷新菜单 label；切歌时用 `player.getQueue({ limit: 1 })` 查队列，当前曲之后剩余 < 5 首才补队：请求相似歌曲、剔除屏蔽名单与队列已有曲目、最多 20 首，通过 `player.addToQueue(fresh, "end")` 追加到队列末尾；后台失败静默，只按 60 秒节流写一次 `log.warn`，不 toast |
 | 屏蔽歌曲（歌曲菜单项之一，默认显示） | 无（Next 没有普通歌曲屏蔽 / 黑名单能力，全仓只有私人 FM 的 `dislikeFmTrack`，`src/core/player/index.ts:1051`） | 菜单点击切换本地屏蔽名单（`storage` key `blocked`，`${source}:${id}`）；未屏蔽 → 加入并提示「已屏蔽这首歌」，已屏蔽 → 移除并提示「已取消屏蔽」；若当前正在播放刚屏蔽的曲目则 `player.next()` + 提示「已跳过不喜欢的歌」；`trackChange` 时自动跳过屏蔽曲（本会话同一首只跳一次，连续自动跳过 3 次后停手） |
@@ -194,7 +195,15 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 夜间降低音量上限 / 夜间时段（2 个设置） | 无 | 同属音量限制 |
 | 评论全屏设置项 | 无 | 见上 |
 
-插件 v2.2.0 共 7 个设置项（未新增）、6 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游、复制队列歌单、歌手热门歌曲）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、歌手热门歌曲 `artists`、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离），不新增设置项。
+插件 v2.3.0 共 7 个设置项（未新增）、7 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游、复制队列歌单、歌手热门歌曲、电台最新节目）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口与电台最新节目 byradio）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、歌手热门歌曲 `artists`、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离），不新增设置项。
+
+### v2.3.0 风险与已知限制（电台最新节目）
+
+- **其他插件的曲目也会显示菜单**：宿主 `useTrackMenu.ts` 按 `menu.sources.includes(track.source)` 过滤，插件曲目统一为 `source === "plugin"`，因此 `sources: ["plugin"]` 会让其他插件的曲目也显示「电台最新节目」；点击时校验 `pluginId` 与来源并提示「这首歌不支持」，不发起请求。
+- **仅对播客搜索源（`toolkit-podcast`）候选有效**：候选需带 `radioId`（`toCandidate` 扩展字段，经宿主 `searchPluginTracks` 原样持久化进队列曲目的 `plugin.musicInfo`）；v1.5.0 之前入队的旧候选没有 `radioId`，点击提示「这首歌不支持」，重新搜索加入即可。
+- **每期节目播放走宿主官方网易云管线**：`program.mainSong` 映射为 `source: "netease"` 的 Track，VIP / 付费节目可能只有 30 秒试听或空地址（同 v1.5.0 限制）。
+- **数量修正只查队列前 100 首**：同 v1.4.0 限制，更长的队列可能漏判已存在节目，`已加入 N 期节目` 的 N 可能略大于实际插入数；宿主渲染端按曲目 id 去重兜底。
+- **真机未逐项点验**：电台最新节目由假宿主单元测试与 dist 集成测试覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。
 
 ### v2.2.0 风险与已知限制（歌手热门歌曲）
 

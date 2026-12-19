@@ -6,10 +6,17 @@
  * 播放走本模块的 musicUrl（内部用宿主 api.call 调网易云 song_url，复用宿主加密与登录态），
  * 歌词走 musicLyric（宿主 api.call 调网易云 lyric；电台节目多数没有歌词，返回空属正常）。
  * 候选自带 cover（网易云 http 图片统一转 https），不声明 musicPic。
+ * v2.3.0 起同时贡献「电台最新节目」菜单：播客曲目候选携带扩展字段 radioId，
+ * 菜单点击时读取 track.plugin.musicInfo.radioId，取当前电台最新 10 期节目映射为
+ * 宿主网易云 Track 并入队（播放仍走宿主官方音源管线）。
  *
- * 用到的宿主方法：register.sources(1)、on("musicSearch"/"musicUrl"/"musicLyric")(1/5)、
- * request(1, network)、api.call(4, api)。
+ * 用到的宿主方法：register.sources(1)、register.menus(2, ui)、on("menuClick")(2, ui)、
+ * on("musicSearch"/"musicUrl"/"musicLyric")(1/5)、request(1, network)、api.call(4, api)、
+ * player.getQueue(5, control)、player.addToQueue(4, control)。
  */
+const { MENU, PLUGIN_ID } = require("../core/constants");
+const { mapSongToTrack } = require("./similar-songs");
+
 const SOURCE_KEY = "toolkit-podcast";
 const SOURCE_NAME = "Toolkit 播客（网易云）";
 const SEARCH_URL = "https://music.163.com/api/search/get/web";
@@ -17,6 +24,7 @@ const PROGRAM_URL = "https://music.163.com/api/dj/program/byradio";
 const SEARCH_TYPE = 1009;
 const SEARCH_TIMEOUT = 10000;
 const PROGRAM_LIMIT = 2;
+const LATEST_PROGRAM_LIMIT = 10;
 const MAX_HOST_LIMIT = 50;
 const MAX_QUERY_LIMIT = 20;
 const MAX_CONCURRENCY = 5;
@@ -69,10 +77,11 @@ async function mapWithConcurrency(items, limit, worker) {
   return results;
 }
 
-function radioProgramsUrl(radioId) {
+function radioProgramsUrl(radioId, limit) {
+  const count = limit === undefined || limit === null ? PROGRAM_LIMIT : limit;
   const query = new URLSearchParams({
     radioId: String(radioId),
-    limit: String(PROGRAM_LIMIT),
+    limit: String(count),
     offset: "0",
   });
   return PROGRAM_URL + "?" + query.toString();
@@ -109,6 +118,10 @@ function createPodcastSearch(ctx) {
       album: radioName || "",
       durationMs: durationMs,
     };
+    const radioId = radio && radio.id;
+    if (radioId !== undefined && radioId !== null && String(radioId) !== "") {
+      candidate.radioId = String(radioId);
+    }
     if (cover) candidate.cover = cover;
     return candidate;
   }
@@ -135,8 +148,8 @@ function createPodcastSearch(ctx) {
     };
   }
 
-  async function fetchPrograms(radioId) {
-    const response = await splayer.request(radioProgramsUrl(radioId), {
+  async function fetchPrograms(radioId, limit) {
+    const response = await splayer.request(radioProgramsUrl(radioId, limit), {
       responseType: "json",
       timeout: SEARCH_TIMEOUT,
     });
@@ -252,6 +265,81 @@ function createPodcastSearch(ctx) {
     }
   }
 
+  /** 歌曲菜单：仅对播客来源（source === "plugin"）显示 */
+  function menus() {
+    return [{
+      id: MENU.podcastLatest,
+      label: "电台最新节目",
+      sources: ["plugin"],
+    }];
+  }
+
+  async function onMenuClick(menuId, track) {
+    if (menuId !== MENU.podcastLatest) return null;
+    try {
+      if (!track || track.source !== "plugin") return { toast: "这首歌不支持" };
+      const plugin = track.plugin || null;
+      if (!plugin || plugin.pluginId !== PLUGIN_ID || plugin.source !== SOURCE_KEY) {
+        return { toast: "这首歌不支持" };
+      }
+      const musicInfo = plugin.musicInfo || null;
+      const rawRadioId = musicInfo && musicInfo.radioId;
+      const radioId = rawRadioId === undefined || rawRadioId === null ? "" : String(rawRadioId).trim();
+      if (!radioId) return { toast: "这首歌不支持" };
+
+      let programs;
+      try {
+        programs = await fetchPrograms(radioId, LATEST_PROGRAM_LIMIT);
+      } catch (error) {
+        warn("[toolkit] podcast: latest programs failed", error);
+        return { toast: "获取节目失败" };
+      }
+      if (!Array.isArray(programs) || !programs.length) return { toast: "没找到最新节目" };
+
+      const seedId = musicInfo.id == null ? "" : String(musicInfo.id);
+      const tracks = programs
+        .map(function (program) { return program && program.mainSong ? program.mainSong : null; })
+        .filter(function (song) { return song && song.id != null && String(song.id).trim() !== ""; })
+        .map(mapSongToTrack)
+        .filter(function (item) { return item.id && item.id !== seedId; })
+        .slice(0, LATEST_PROGRAM_LIMIT);
+      if (!tracks.length) return { toast: "没找到最新节目" };
+
+      // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+      let existingIds = null;
+      try {
+        if (splayer.player && typeof splayer.player.getQueue === "function") {
+          const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+          const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+          existingIds = queueTracks.map(function (item) {
+            return item && item.id != null ? String(item.id) : "";
+          });
+        }
+      } catch (error) {
+        existingIds = null;
+      }
+
+      if (existingIds) {
+        const existing = new Set(existingIds);
+        const fresh = tracks.filter(function (item) {
+          return !existing.has(String(item.id));
+        });
+        if (!fresh.length) return { toast: "最新节目已在队列" };
+        await splayer.player.addToQueue(fresh, "next");
+        return { toast: "已加入 " + fresh.length + " 期节目" };
+      }
+
+      // 查队列失败：回退到宿主返回的提交数
+      const result = await splayer.player.addToQueue(tracks, "next");
+      const count = result && typeof result.count === "number" ? result.count : 0;
+      if (count > 0) return { toast: "已加入 " + count + " 期节目" };
+      return { toast: "最新节目已在队列" };
+    } catch (error) {
+      warn("[toolkit] podcast: latest failed", error);
+      return { toast: "获取节目失败" };
+    }
+  }
+
   /** 插件源声明：无开关设置，始终可用；候选恒带 cover，不声明 musicPic */
   function sources() {
     return {
@@ -264,9 +352,12 @@ function createPodcastSearch(ctx) {
 
   return {
     sources: sources,
+    menus: menus,
+    onMenuClick: onMenuClick,
     onMusicSearch: onMusicSearch,
     onMusicUrl: onMusicUrl,
     onMusicLyric: onMusicLyric,
+    fetchPrograms: fetchPrograms,
     toCandidate: toCandidate,
     SOURCE_KEY: SOURCE_KEY,
     SOURCE_NAME: SOURCE_NAME,
@@ -274,6 +365,7 @@ function createPodcastSearch(ctx) {
     PROGRAM_URL: PROGRAM_URL,
     LEVEL_MAP: LEVEL_MAP,
     MAX_CONCURRENCY: MAX_CONCURRENCY,
+    LATEST_PROGRAM_LIMIT: LATEST_PROGRAM_LIMIT,
   };
 }
 
@@ -285,4 +377,5 @@ module.exports = {
   PROGRAM_URL,
   LEVEL_MAP,
   MAX_CONCURRENCY,
+  LATEST_PROGRAM_LIMIT,
 };
