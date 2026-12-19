@@ -1,12 +1,12 @@
 /**
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
- * @version 2.0.0
+ * @version 2.1.0
  * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词与封面缺失时联网补全、音量上限与夜间限制
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
- * @changelog v2.0.0：版本号重新标定——以当前全部能力（评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词/封面补全、音量上限与夜间限制）为 2.0 起点，此后每个版本一个小功能
+ * @changelog v2.1.0：新增「复制队列歌单」——歌曲菜单一键把当前播放队列复制为文本（自动翻页，最多 500 首），分享/整理歌单用；不新增权限与设置项
  * @apiLevel 5
  * @grant network control ui api
  */
@@ -42,17 +42,17 @@
   // ---- core/constants.js ----
   __define("core/constants.js", function (module, exports, __load) {
     "use strict";
-
+    
     /**
      * 插件常量：ID、版本、设置键、菜单 ID。
      * 所有功能模块共用，避免各自硬编码字符串。
      */
     const PLUGIN_ID = "kxin.splayer-next-toolkit";
-    const PLUGIN_VERSION = "2.0.0";
-
+    const PLUGIN_VERSION = "2.1.0";
+    
     /** 宿主 API 级别：musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5 */
     const API_LEVEL = 5;
-
+    
     /** 设置键（只保留 Next 没有的能力；默认值合理的细节不暴露为设置） */
     const SETTING = Object.freeze({
       lyricEnabled: "lyricEnabled",
@@ -63,15 +63,16 @@
       volumeNightEnabled: "volumeNightEnabled",
       volumeNightRange: "volumeNightRange",
     });
-
-    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲 */
+    
+    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单 */
     const MENU = Object.freeze({
       commentCopyHot: "commentCopyHot",
       similarSongs: "similarSongs",
       similarRoam: "similarRoam",
       blockTrack: "blockTrack",
+      copyQueue: "copyQueue",
     });
-
+    
     module.exports = {
       PLUGIN_ID,
       PLUGIN_VERSION,
@@ -1234,6 +1235,108 @@
       MIN_REMAINING,
       MAX_ADD,
       WARN_THROTTLE_MS,
+    };
+
+  });
+  // ---- features/queue-export.js ----
+  __define("features/queue-export.js", function (module, exports, __load) {
+    "use strict";
+
+    /**
+     * 复制队列歌单：宿主没有「导出 / 复制当前播放队列」入口（队列只能逐首操作）。
+     * 菜单点击后通过公开 API player.getQueue({ limit: 100, offset }) 从 offset=0 起翻页读取队列，
+     * 最多读 5 页（500 首，防超大队列拖垮 15 秒 menuClick 超时），格式化为「N. 歌名 - 歌手」文本，
+     * 返回 copyText + toast 交给渲染层写入剪贴板并提示。
+     *
+     * 菜单不设 sources：任意来源歌曲（含 local / streaming）的右键菜单都显示。
+     * 用到的宿主方法：register.menus(2, ui)、on("menuClick")(2, ui)、player.getQueue(5, control)。
+     */
+    const { MENU } = __load("../core/constants");
+    const { artistsText } = __load("../core/track");
+
+    const PAGE_SIZE = 100;
+    const MAX_PAGES = 5;
+    const MAX_TRACKS = PAGE_SIZE * MAX_PAGES;
+
+    function createQueueExport(ctx) {
+      const splayer = ctx.splayer;
+
+      function menus() {
+        return [{ id: MENU.copyQueue, label: "复制队列歌单" }];
+      }
+
+      function warnOnce(message, error) {
+        try {
+          splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+
+      function formatLine(track, index) {
+        if (!track) return null;
+        const title = track.title == null ? "" : String(track.title).trim();
+        if (!title) return null;
+        const artist = artistsText(track);
+        return (index + 1) + ". " + title + (artist ? " - " + artist : "");
+      }
+
+      async function onMenuClick(menuId) {
+        if (menuId !== MENU.copyQueue) return null;
+        try {
+          const lines = [];
+          let offset = 0;
+          let pages = 0;
+          let total = NaN;
+
+          while (pages < MAX_PAGES && lines.length < MAX_TRACKS) {
+            let page;
+            try {
+              page = await splayer.player.getQueue({ limit: PAGE_SIZE, offset: offset });
+            } catch (error) {
+              warnOnce("[toolkit] queue export: getQueue failed", error);
+              return { toast: "读取队列失败" };
+            }
+            pages += 1;
+
+            const tracks = page && Array.isArray(page.tracks) ? page.tracks : [];
+            total = Number(page && page.total);
+            const totalKnown = Number.isFinite(total);
+
+            // 队列为空（total === 0）或本页无曲目：终止翻页
+            if ((pages === 1 && totalKnown && total <= 0) || tracks.length === 0) break;
+
+            for (let i = 0; i < tracks.length; i++) {
+              const line = formatLine(tracks[i], lines.length);
+              if (line) lines.push(line);
+            }
+
+            offset += PAGE_SIZE;
+            if (!totalKnown || offset >= total) break;
+          }
+
+          if (!lines.length) return { toast: "队列是空的" };
+          return {
+            copyText: lines.join("\n"),
+            toast: "已复制 " + lines.length + " 首队列歌曲",
+          };
+        } catch (error) {
+          warnOnce("[toolkit] queue export: failed", error);
+          return { toast: "读取队列失败" };
+        }
+      }
+
+      return {
+        menus: menus,
+        onMenuClick: onMenuClick,
+      };
+    }
+
+    module.exports = {
+      createQueueExport,
+      PAGE_SIZE,
+      MAX_PAGES,
+      MAX_TRACKS,
     };
 
   });
@@ -2741,7 +2844,7 @@
     /**
      * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
      * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
-     * 屏蔽歌曲、评论全屏、播客搜索）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+     * 屏蔽歌曲、复制队列歌单、评论全屏、播客搜索）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
      */
     const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = __load("./core/constants");
     const { createVolumeLimiter } = __load("./features/volume-limiter");
@@ -2753,6 +2856,7 @@
     const { createBlacklist } = __load("./features/blacklist");
     const { createSimilarRoam } = __load("./features/similar-roam");
     const { createPodcastSearch } = __load("./features/podcast-search");
+    const { createQueueExport } = __load("./features/queue-export");
     
     /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
     function buildSettings() {
@@ -2834,14 +2938,16 @@
       });
     
       const blacklist = createBlacklist(context);
+      const queueExport = createQueueExport(context);
       let roam = null;
     
-      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游（共 4 项） */
+      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单（共 5 项） */
       function buildMenus() {
         return comments.menus()
           .concat(similar.menus())
           .concat(blacklist.menus())
-          .concat(roam.menus());
+          .concat(roam.menus())
+          .concat(queueExport.menus());
       }
     
       /** 汇总元数据扩展源 */
@@ -2873,7 +2979,9 @@
         const blacklistRes = await blacklist.onMenuClick(menuId, track);
         if (blacklistRes) return blacklistRes;
         const roamRes = await roam.onMenuClick(menuId, track);
-        return roamRes || {};
+        if (roamRes) return roamRes;
+        const queueRes = await queueExport.onMenuClick(menuId, track);
+        return queueRes || {};
       }
     
       function onSettingChange(key, value) {
@@ -2969,6 +3077,7 @@
         similar: similar,
         blacklist: blacklist,
         roam: roam,
+        queueExport: queueExport,
         fullscreen: fullscreen,
       };
     }

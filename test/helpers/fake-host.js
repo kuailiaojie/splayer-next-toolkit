@@ -26,6 +26,7 @@ function createFakeHost(options) {
   let searchOnlineHandler = null;
   let addToQueueResult = undefined;
   let getQueueResult = undefined;
+  let getQueuePages = null;
   let getNowPlayingResult = undefined;
   const log = { debug: [], info: [], warn: [], error: [] };
 
@@ -157,6 +158,16 @@ function createFakeHost(options) {
       async getQueue(options) {
         const opts = Object.assign({}, options || {});
         calls.getQueue.push(Object.assign({}, opts));
+        if (getQueuePages) {
+          const limit = Math.max(1, Number(opts.limit) || 50);
+          const offset = Math.max(0, Number(opts.offset) || 0);
+          const page = getQueuePages[Math.floor(offset / limit)];
+          if (page instanceof Error) throw page;
+          if (page === undefined) {
+            return { tracks: [], total: 0, currentIndex: -1, offset: offset };
+          }
+          return page;
+        }
         if (typeof getQueueResult === "function") return getQueueResult(opts);
         if (getQueueResult instanceof Error) throw getQueueResult;
         if (getQueueResult !== undefined) return getQueueResult;
@@ -189,7 +200,9 @@ function createFakeHost(options) {
       setApiHandler(fn) { apiHandler = fn; },
       setSearchOnlineHandler(fn) { searchOnlineHandler = fn; },
       setAddToQueueResult(result) { addToQueueResult = result; },
-      setGetQueueResult(result) { getQueueResult = result; },
+      setGetQueueResult(result) { getQueueResult = result; getQueuePages = null; },
+      /** 按 offset/limit 取整页索引的预设分页；页可为 Error 模拟该页抛错 */
+      setGetQueuePages(pages) { getQueuePages = Array.isArray(pages) ? pages : null; getQueueResult = undefined; },
       setGetNowPlayingResult(result) { getNowPlayingResult = result; },
       setStorage(key, value) { storage.set(key, cloneStorageValue(value)); },
       get status() { return status; },

@@ -3,7 +3,7 @@
 /**
  * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
  * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
- * 屏蔽歌曲、评论全屏、播客搜索）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+ * 屏蔽歌曲、复制队列歌单、评论全屏、播客搜索）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
  */
 const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = require("./core/constants");
 const { createVolumeLimiter } = require("./features/volume-limiter");
@@ -15,6 +15,7 @@ const { createSimilarSongs } = require("./features/similar-songs");
 const { createBlacklist } = require("./features/blacklist");
 const { createSimilarRoam } = require("./features/similar-roam");
 const { createPodcastSearch } = require("./features/podcast-search");
+const { createQueueExport } = require("./features/queue-export");
 
 /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
 function buildSettings() {
@@ -96,14 +97,16 @@ function createToolkit(ctx) {
   });
 
   const blacklist = createBlacklist(context);
+  const queueExport = createQueueExport(context);
   let roam = null;
 
-  /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游（共 4 项） */
+  /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单（共 5 项） */
   function buildMenus() {
     return comments.menus()
       .concat(similar.menus())
       .concat(blacklist.menus())
-      .concat(roam.menus());
+      .concat(roam.menus())
+      .concat(queueExport.menus());
   }
 
   /** 汇总元数据扩展源 */
@@ -135,7 +138,9 @@ function createToolkit(ctx) {
     const blacklistRes = await blacklist.onMenuClick(menuId, track);
     if (blacklistRes) return blacklistRes;
     const roamRes = await roam.onMenuClick(menuId, track);
-    return roamRes || {};
+    if (roamRes) return roamRes;
+    const queueRes = await queueExport.onMenuClick(menuId, track);
+    return queueRes || {};
   }
 
   function onSettingChange(key, value) {
@@ -231,6 +236,7 @@ function createToolkit(ctx) {
     similar: similar,
     blacklist: blacklist,
     roam: roam,
+    queueExport: queueExport,
     fullscreen: fullscreen,
   };
 }

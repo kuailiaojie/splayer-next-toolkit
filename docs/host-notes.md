@@ -1,11 +1,11 @@
-# SPlayer Next 宿主能力与插件注入路径笔记（v2.0.0）
+# SPlayer Next 宿主能力与插件注入路径笔记（v2.1.0）
 
-本文记录 v2.0.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果、播客搜索插件源事实和后续维护检查点，避免以后重复踩坑或误判。
+本文记录 v2.1.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果、播客搜索插件源事实和后续维护检查点，避免以后重复踩坑或误判。
 
 ## 1. 分析基线
 
 - 宿主仓库：`SPlayer-Dev/SPlayer-Next`，tag `v1.2.1`（commit `3983c94`，`package.json` 版本 `1.2.1`）。
-- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v2.0.0。
+- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v2.1.0。
 - 宿主插件文档（仓库内）：`docs/plugins/api.md`、`docs/plugins/source.md`、`docs/plugins/control.md`、`docs/plugins/development.md`、`docs/plugins-usage.md`。
 
 ## 2. 插件运行环境
@@ -27,7 +27,7 @@
 
 - 权限清单：`shared/types/plugin.ts:37`：`PLUGIN_GRANTS = ["network", "control", "ui", "library", "api"]`。
 - 宿主解析脚本头部 `@grant` 时**总是先加入 `network`**（`electron/main/plugins/loader.ts:159-166` 的 `deriveGrants`），再去重合并声明的权限。也就是说即使不写 `@grant network`，插件也默认有联网权限。
-- 插件 v2.0.0 头部声明：`@grant network control ui api`（v2.0.0 未新增权限），对应实际公开 API 调用：
+- 插件 v2.1.0 头部声明：`@grant network control ui api`（v2.1.0 未新增权限），对应实际公开 API 调用：
   - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；相似歌曲与漫游走 `splayer.request`（网易云推荐接口）与 `music.searchOnline`；播客搜索走 `splayer.request`（网易云电台搜索 / 节目列表公开接口）；也是宿主默认授予项。
   - `api`：`splayer.api.call(...)` 读取评论，以及播客播放地址（`netease` / `song_url`）与歌词（`netease` / `lyric`）。
   - `ui`：歌曲菜单 `menus`、菜单返回 `toast` 与 `splayer.notify` 提示（v1.4.0 的屏蔽自动跳过提示也走 `notify`）。
@@ -214,6 +214,13 @@
   - 无 `lrc.lyric` 返回 `{ lyric: "" }`（电台节目多为口播，无歌词属正常）；异常 `log.warn` 一次并返回 `{ lyric: "" }`，不抛。
 - 注意：插件沙箱不能直连网易云加密接口，但 `api.call` 由宿主主进程代理，复用宿主当前登录态与加密参数；不会读写 Cookie。
 
+### 4.7 复制队列歌单（v2.1.0）：`player.getQueue` 翻页与菜单 `copyText`
+
+- `player.getQueue(options?)` 分页翻页用法（API 5、`control`、单次 `limit` 1–100、5 秒超时）：请求 `{ limit: 100, offset }`，从 `offset = 0` 开始，每页读完 `offset += 100`；首页返回的 `total` 是队列总长度；停止条件为 `offset >= total` 或本页 `tracks` 为空（首页 `total === 0` 或首页无 `tracks` 即空队列）。队列很长时多次请求会累计接近/超过 `menuClick` 15 秒超时，`src/features/queue-export.js` 因此将上限设为 5 页（500 首），达到上限即停，toast 以实际格式化的行数（`lines.length`）为准。
+- 格式化：按实际写入行数从 1 连续编号 `N. title - artist`；`artist` 由 `track.artists[].name` 用 `" / "` 连接（`core/track.js` 的 `artistsText`），无 `artists` 时只写 `N. title`；`title` 为空（含纯空白）跳过该行且不占编号。
+- 菜单返回 `copyText` + `toast` 由宿主渲染层代执行：`src/composables/useTrackMenu.ts` 的插件菜单分支在 `onMenuClick` 返回后读取 `copyText` 写入剪贴板并显示 `toast`；插件不直接访问剪贴板、也不需要额外权限。该菜单项不设 `sources`，`useTrackMenu.ts` 不做来源过滤，任意来源歌曲（含 local / streaming）的菜单都显示——队列本身可能混合 local / streaming / 在线曲目，与当前曲来源无关。
+- 失败处理：`getQueue` 抛错（任一分页）或格式化阶段异常统一 `log.warn` 一次并返回 `{ toast: "读取队列失败" }`，不把异常抛给宿主；空队列返回 `{ toast: "队列是空的" }` 且不带 `copyText`。
+
 ## 5. 维护检查点（Next 升级时逐项检查）
 
 1. `MusicCommentsDialog.vue` 是否仍用 `SDialog`，`width="min(860px, 92vw)"`、`height="min(720px, 84vh)"` 是否变化；若变化，同步 `COMMENT_WIDTH_TOKEN` / `COMMENT_HEIGHT_TOKEN`。
@@ -232,3 +239,4 @@
 13. 检查搜索页是否仍为声明 `musicSearch` 的插件源追加「插件」tab（`src/pages/Search.vue:39`），songs tab 是否仍通过 `searchPluginTracks` 把插件候选渲染为可播放 Track（`source: "plugin"`），以及独立源 `musicUrl` 是否仍只调用所属插件；若宿主新增独立电台/播客 UI，可迁移。
 14. 检查网易云电台搜索 `music.163.com/api/search/get/web`（`type=1009`、`result.djRadios` / `djRadiosCount`）与节目 `api/dj/program/byradio`（`programs[].mainSong.id` / `blurCoverUrl` / `coverUrl` / `duration`）字段是否变化，以及 `picUrl` 是否仍为 http；并确认宿主是否仍允许 `splayer.request` 直连这些公开接口。
 15. 检查宿主 `electron/main/apis/netease/modules/song_url.ts` 与 `lyric.ts` 是否仍注册且可通过 `api.call("netease", ...)` 调用，`song_url` 的 `level` 取值与响应 `body.data[0].url` / `freeTrialInfo` 语义是否变化，`AUTH_RESPONSE_FIELDS` 是否仍保留 `url`；若宿主改为异步任务/换接口，需同步 `src/features/podcast-search.js`。
+16. 检查 `useTrackMenu.ts` 插件菜单分支是否仍执行 `copyText` 写入剪贴板与 `toast` 提示；`player.getQueue` 的 `limit` 上限（100）、`total` / 空页终止语义与 5 秒超时是否变化，复制队列歌单的 5 页 / 500 首上限与翻页停止条件依赖它们。

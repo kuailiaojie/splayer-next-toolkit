@@ -27,15 +27,16 @@ test("core/text: 关键词拆分与归一化", () => {
   assert.ok(text.relevance("晴天 (Live)", "周杰伦", "晴天", "周杰伦", true) > text.relevance("夜曲", "周杰伦", "晴天", "周杰伦", true));
 });
 
-test("歌曲菜单：复制热门评论可一键复制，菜单共 4 项", async () => {
+test("歌曲菜单：复制热门评论可一键复制，菜单共 5 项", async () => {
   const host = createFakeHost();
   const tk = createToolkit({ splayer: host });
   tk.start();
   const t = makeTrack();
-  assert.deepEqual(tk.buildMenus().map((m) => m.label), ["复制热门评论", "相似歌曲", "屏蔽这首歌", "开启相似漫游"]);
+  assert.deepEqual(tk.buildMenus().map((m) => m.label), ["复制热门评论", "相似歌曲", "屏蔽这首歌", "开启相似漫游", "复制队列歌单"]);
   assert.deepEqual(tk.buildMenus()[1], { id: MENU.similarSongs, label: "相似歌曲", sources: ["netease", "qqmusic", "kugou"] });
   assert.deepEqual(tk.buildMenus()[2], { id: MENU.blockTrack, label: "屏蔽这首歌", sources: ["netease", "qqmusic", "kugou"] });
   assert.deepEqual(tk.buildMenus()[3], { id: MENU.similarRoam, label: "开启相似漫游", sources: ["netease", "qqmusic", "kugou"] });
+  assert.deepEqual(tk.buildMenus()[4], { id: MENU.copyQueue, label: "复制队列歌单" });
 
   // 未知菜单 / 本地曲目
   assert.deepEqual(await host._test.clickMenu("nope", t), {});
@@ -146,8 +147,8 @@ test("注册：清单中的设置默认值写入宿主，权限事件与控制�
   assert.ok(Object.keys(reg.sources).includes("toolkit-lyric"));
   assert.ok(Object.keys(reg.sources).includes("toolkit-cover"));
   assert.equal(host._test.settings.get(SETTING.volumeMax), 80);
-  assert.deepEqual(reg.menus.map((m) => m.id), [MENU.commentCopyHot, MENU.similarSongs, MENU.blockTrack, MENU.similarRoam]);
-  assert.deepEqual(Object.keys(MENU), ["commentCopyHot", "similarSongs", "similarRoam", "blockTrack"]);
+  assert.deepEqual(reg.menus.map((m) => m.id), [MENU.commentCopyHot, MENU.similarSongs, MENU.blockTrack, MENU.similarRoam, MENU.copyQueue]);
+  assert.deepEqual(Object.keys(MENU), ["commentCopyHot", "similarSongs", "similarRoam", "blockTrack", "copyQueue"]);
   assert.equal(host._test.calls.pause.length, 0);
   assert.equal(host._test.calls.setVolume.length, 0);
 });
