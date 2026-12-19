@@ -21,6 +21,7 @@ function createFakeHost(options) {
   const calls = { setVolume: [], pause: [], notify: [], request: [], play: [], next: [], prev: [], api: [], searchOnline: [], addToQueue: [], getQueue: [] };
   const apiResponses = [];
   let apiHandler = null;
+  let requestHandler = null;
   const searchOnlineResponses = [];
   let searchOnlineHandler = null;
   let addToQueueResult = undefined;
@@ -67,6 +68,17 @@ function createFakeHost(options) {
       if (args && Array.isArray(args.menus)) snapshot.menus = snapshotMenus(args.menus);
       if (args && Array.isArray(args.settings)) snapshot.settings = args.settings.map(function (item) { return Object.assign({}, item); });
       if (args && Array.isArray(args.events)) snapshot.events = args.events.slice();
+      if (args && args.sources && typeof args.sources === "object") {
+        const sourcesCopy = {};
+        Object.keys(args.sources).forEach(function (key) {
+          const source = args.sources[key];
+          if (!source || typeof source !== "object") { sourcesCopy[key] = source; return; }
+          const copy = Object.assign({}, source);
+          if (Array.isArray(source.actions)) copy.actions = source.actions.slice();
+          sourcesCopy[key] = copy;
+        });
+        snapshot.sources = sourcesCopy;
+      }
       registrations.push(snapshot);
       if (args && Array.isArray(args.settings)) {
         args.settings.forEach(function (item) { if (!settings.has(item.key)) settings.set(item.key, item.default); });
@@ -86,7 +98,13 @@ function createFakeHost(options) {
       async keys() { return Array.from(storage.keys()); },
     },
     async request(url, requestOpts) {
-      calls.request.push({ url: url, options: requestOpts || {} });
+      const options = requestOpts || {};
+      calls.request.push({ url: url, options: options });
+      if (requestHandler) {
+        const handled = await requestHandler(url, options);
+        if (handled instanceof Error) throw handled;
+        if (handled !== undefined) return handled;
+      }
       const next = responses.shift();
       if (!next) throw new Error("no programmed response for " + url);
       if (next instanceof Error) throw next;
@@ -167,6 +185,7 @@ function createFakeHost(options) {
       responses: responses,
       apiResponses: apiResponses,
       searchOnlineResponses: searchOnlineResponses,
+      setRequestHandler(fn) { requestHandler = fn; },
       setApiHandler(fn) { apiHandler = fn; },
       setSearchOnlineHandler(fn) { searchOnlineHandler = fn; },
       setAddToQueueResult(result) { addToQueueResult = result; },

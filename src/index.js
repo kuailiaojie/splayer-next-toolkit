@@ -3,7 +3,7 @@
 /**
  * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
  * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
- * 屏蔽歌曲、评论全屏）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+ * 屏蔽歌曲、评论全屏、播客搜索）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
  */
 const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = require("./core/constants");
 const { createVolumeLimiter } = require("./features/volume-limiter");
@@ -14,6 +14,7 @@ const { createCommentFullscreen } = require("./features/comment-fullscreen");
 const { createSimilarSongs } = require("./features/similar-songs");
 const { createBlacklist } = require("./features/blacklist");
 const { createSimilarRoam } = require("./features/similar-roam");
+const { createPodcastSearch } = require("./features/podcast-search");
 
 /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
 function buildSettings() {
@@ -88,6 +89,7 @@ function createToolkit(ctx) {
   const comments = createCommentTools(context);
   const lyric = createLyricFallback(context);
   const cover = createCoverFallback(context);
+  const podcast = createPodcastSearch(context);
   const similar = createSimilarSongs(context);
   const fullscreen = createCommentFullscreen(context, {
     transport: ctx.commentFullscreenTransport,
@@ -106,7 +108,7 @@ function createToolkit(ctx) {
 
   /** 汇总元数据扩展源 */
   function buildSources() {
-    return Object.assign({}, lyric.sources(), cover.sources());
+    return Object.assign({}, lyric.sources(), cover.sources(), podcast.sources());
   }
 
   /** 统一注册 / 重新注册：二次 register 会把最新 menus 推给宿主，用于刷新漫游菜单文案 */
@@ -191,10 +193,21 @@ function createToolkit(ctx) {
     splayer.on("menuClick", onMenuClick);
     splayer.on("musicSearch", async function (req) {
       const source = req && req.source;
+      if (source === podcast.SOURCE_KEY) return podcast.onMusicSearch(req);
       if (source === cover.SOURCE_KEY) return cover.onMusicSearch(req);
       return lyric.onMusicSearch(req);
     });
-    splayer.on("musicLyric", function (req) { return lyric.onMusicLyric(req); });
+    splayer.on("musicUrl", function (req) {
+      const source = req && req.source;
+      if (source === podcast.SOURCE_KEY) return podcast.onMusicUrl(req);
+      return { url: "" };
+    });
+    splayer.on("musicLyric", function (req) {
+      const source = req && req.source;
+      if (source === podcast.SOURCE_KEY) return podcast.onMusicLyric(req);
+      if (source === lyric.SOURCE_KEY) return lyric.onMusicLyric(req);
+      return { lyric: "" };
+    });
     splayer.on("musicPic", function (req) { return cover.onMusicPic(req); });
 
     limiter.enforce();
@@ -214,6 +227,7 @@ function createToolkit(ctx) {
     comments: comments,
     lyric: lyric,
     cover: cover,
+    podcast: podcast,
     similar: similar,
     blacklist: blacklist,
     roam: roam,

@@ -1,12 +1,12 @@
 /**
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
- * @version 1.4.0
- * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、歌词与封面缺失时联网补全、音量上限与夜间限制
+ * @version 1.5.0
+ * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词与封面缺失时联网补全、音量上限与夜间限制
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
- * @changelog v1.4.0：新增「相似漫游」（菜单开关，队列当前曲之后剩余不足 5 首时自动补最多 20 首相似歌曲到队列末尾，后台失败静默）与「屏蔽歌曲」（菜单切换屏蔽/取消屏蔽，切歌自动跳过屏蔽曲）；修正相似歌曲入队数量提示——先查队列去重，全部已在队列时不发入队请求；不新增设置项与权限
+ * @changelog v1.5.0：播客搜索：搜索页插件源搜网易云电台节目，可播放（新增插件源 toolkit-podcast，搜索页「插件」tab 选择「Toolkit 播客（网易云）」；播放地址与歌词复用宿主网易云接口，候选自带 https 封面；不新增权限、设置项与菜单）
  * @apiLevel 5
  * @grant network control ui api
  */
@@ -48,7 +48,7 @@
      * 所有功能模块共用，避免各自硬编码字符串。
      */
     const PLUGIN_ID = "kxin.splayer-next-toolkit";
-    const PLUGIN_VERSION = "1.4.0";
+    const PLUGIN_VERSION = "1.5.0";
 
     /** 宿主 API 级别：musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5 */
     const API_LEVEL = 5;
@@ -1234,6 +1234,298 @@
       MIN_REMAINING,
       MAX_ADD,
       WARN_THROTTLE_MS,
+    };
+
+  });
+  // ---- features/podcast-search.js ----
+  __define("features/podcast-search.js", function (module, exports, __load) {
+    "use strict";
+
+    /**
+     * 播客搜索（网易云电台）：以宿主「插件搜索源」的形态把网易云电台节目接入搜索页。
+     * 宿主搜索页的「插件」tab 会展示声明了 musicSearch 的源，歌曲 tab 把候选渲染成可播放曲目；
+     * 播放走本模块的 musicUrl（内部用宿主 api.call 调网易云 song_url，复用宿主加密与登录态），
+     * 歌词走 musicLyric（宿主 api.call 调网易云 lyric；电台节目多数没有歌词，返回空属正常）。
+     * 候选自带 cover（网易云 http 图片统一转 https），不声明 musicPic。
+     *
+     * 用到的宿主方法：register.sources(1)、on("musicSearch"/"musicUrl"/"musicLyric")(1/5)、
+     * request(1, network)、api.call(4, api)。
+     */
+    const SOURCE_KEY = "toolkit-podcast";
+    const SOURCE_NAME = "Toolkit 播客（网易云）";
+    const SEARCH_URL = "https://music.163.com/api/search/get/web";
+    const PROGRAM_URL = "https://music.163.com/api/dj/program/byradio";
+    const SEARCH_TYPE = 1009;
+    const SEARCH_TIMEOUT = 10000;
+    const PROGRAM_LIMIT = 2;
+    const MAX_HOST_LIMIT = 50;
+    const MAX_QUERY_LIMIT = 20;
+    const MAX_CONCURRENCY = 5;
+    const DEFAULT_LEVEL = "exhigh";
+    const LEVEL_MAP = Object.freeze({
+      "hi-res": "hires",
+      lossless: "lossless",
+      hq: "exhigh",
+      sq: "higher",
+      lq: "standard",
+    });
+
+    /** 网易云图片地址多为 http，统一升级为 https */
+    function toHttps(url) {
+      return String(url == null ? "" : url).trim().replace(/^http:/i, "https:");
+    }
+
+    /** 宿主 quality → 网易云 song_url level（与宿主内置平台映射一致），未知 quality 默认 exhigh */
+    function mapLevel(quality) {
+      const key = String(quality == null ? "" : quality);
+      return Object.prototype.hasOwnProperty.call(LEVEL_MAP, key) ? LEVEL_MAP[key] : DEFAULT_LEVEL;
+    }
+
+    /** 宿主 request 响应是否合法：2xx 且业务 code === 200 */
+    function isOkResponse(response) {
+      if (!response) return false;
+      const status = Number(response.status);
+      if (!(status >= 200 && status < 300)) return false;
+      const body = response.body;
+      return !!body && body.code === 200;
+    }
+
+    /** 限制并发执行异步任务，保持结果顺序 */
+    async function mapWithConcurrency(items, limit, worker) {
+      const list = Array.isArray(items) ? items : [];
+      const results = new Array(list.length);
+      let next = 0;
+      async function run() {
+        for (;;) {
+          const index = next;
+          next += 1;
+          if (index >= list.length) return;
+          results[index] = await worker(list[index], index);
+        }
+      }
+      const count = Math.max(1, Math.min(limit, list.length));
+      const runners = [];
+      for (let i = 0; i < count; i++) runners.push(run());
+      await Promise.all(runners);
+      return results;
+    }
+
+    function radioProgramsUrl(radioId) {
+      const query = new URLSearchParams({
+        radioId: String(radioId),
+        limit: String(PROGRAM_LIMIT),
+        offset: "0",
+      });
+      return PROGRAM_URL + "?" + query.toString();
+    }
+
+    function createPodcastSearch(ctx) {
+      const splayer = ctx.splayer;
+
+      function warn(message, detail) {
+        try {
+          if (detail === undefined) splayer.log.warn(message);
+          else splayer.log.warn(message, detail);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+
+      /** 节目 → 宿主候选；缺少真实 mainSong.id 的节目跳过 */
+      function toCandidate(program, radio) {
+        if (!program || !program.mainSong) return null;
+        const rawId = program.mainSong.id;
+        if (rawId === undefined || rawId === null) return null;
+        const id = String(rawId);
+        if (!id || id === "0") return null;
+        const dj = program.dj && program.dj.nickname ? program.dj.nickname : "";
+        const radioName = program.radio && program.radio.name ? program.radio.name : "";
+        const rawCover = program.blurCoverUrl || program.coverUrl || (radio && radio.picUrl) || "";
+        const cover = toHttps(rawCover);
+        const durationMs = Number(program.duration) || undefined;
+        const candidate = {
+          id: id,
+          name: program.name == null ? "" : String(program.name),
+          singer: dj || radioName || "",
+          album: radioName || "",
+          durationMs: durationMs,
+        };
+        if (cover) candidate.cover = cover;
+        return candidate;
+      }
+
+      async function searchRadios(keyword, offset, limit) {
+        const query = new URLSearchParams({
+          s: keyword,
+          type: String(SEARCH_TYPE),
+          limit: String(limit),
+          offset: String(offset),
+        });
+        const response = await splayer.request(SEARCH_URL + "?" + query.toString(), {
+          responseType: "json",
+          timeout: SEARCH_TIMEOUT,
+        });
+        if (!isOkResponse(response)) {
+          throw new Error("podcast search failed: http " + (response && response.status) + " code " + (response && response.body && response.body.code));
+        }
+        const body = response.body;
+        const result = body.result && typeof body.result === "object" ? body.result : {};
+        return {
+          radios: Array.isArray(result.djRadios) ? result.djRadios : [],
+          count: result.djRadiosCount,
+        };
+      }
+
+      async function fetchPrograms(radioId) {
+        const response = await splayer.request(radioProgramsUrl(radioId), {
+          responseType: "json",
+          timeout: SEARCH_TIMEOUT,
+        });
+        if (!isOkResponse(response)) {
+          throw new Error("podcast program failed: radio " + radioId + " http " + (response && response.status) + " code " + (response && response.body && response.body.code));
+        }
+        const programs = response.body.programs;
+        return Array.isArray(programs) ? programs : [];
+      }
+
+      async function onMusicSearch(req) {
+        const keyword = String((req && req.keyword) || "").trim();
+        if (!keyword) return { list: [] };
+        const page = Math.max(1, Number(req && req.page) || 1);
+        const hostLimit = Math.min(MAX_HOST_LIMIT, Math.max(1, Number(req && req.limit) || 20));
+        const queryLimit = Math.min(hostLimit, MAX_QUERY_LIMIT);
+        const offset = (page - 1) * queryLimit;
+
+        let searchResult;
+        try {
+          searchResult = await searchRadios(keyword, offset, queryLimit);
+        } catch (error) {
+          warn("[toolkit] podcast: search failed", error);
+          return { list: [] };
+        }
+
+        const radios = searchResult.radios.slice(0, hostLimit);
+        let failed = 0;
+        let firstError = null;
+        let programsByRadio;
+        try {
+          programsByRadio = await mapWithConcurrency(radios, MAX_CONCURRENCY, async function (radio) {
+            const radioId = radio && radio.id;
+            if (radioId === undefined || radioId === null || String(radioId) === "") return [];
+            try {
+              return await fetchPrograms(radioId);
+            } catch (error) {
+              failed += 1;
+              if (!firstError) firstError = error;
+              return [];
+            }
+          });
+        } catch (error) {
+          warn("[toolkit] podcast: programs failed", error);
+          return { list: [] };
+        }
+        if (failed > 0) {
+          warn("[toolkit] podcast: some radio programs failed", {
+            failed: failed,
+            total: radios.length,
+            error: firstError ? String(firstError.message || firstError) : "",
+          });
+        }
+
+        const list = [];
+        const seen = new Set();
+        outer:
+        for (let r = 0; r < radios.length; r++) {
+          const radio = radios[r];
+          const programs = programsByRadio[r] || [];
+          for (let p = 0; p < programs.length; p++) {
+            const candidate = toCandidate(programs[p], radio);
+            if (!candidate) continue;
+            if (seen.has(candidate.id)) continue;
+            seen.add(candidate.id);
+            list.push(candidate);
+            if (list.length >= hostLimit) break outer;
+          }
+        }
+
+        const rawTotal = searchResult.count;
+        const total = rawTotal === undefined || rawTotal === null ? list.length : rawTotal;
+        const hasMore = offset + queryLimit < total;
+        return { list: list, total: total, hasMore: hasMore };
+      }
+
+      async function onMusicUrl(req) {
+        const info = (req && req.musicInfo) || {};
+        const rawId = info.id;
+        if (rawId === undefined || rawId === null || String(rawId).trim() === "") return { url: "" };
+        const id = String(rawId);
+        const level = mapLevel(req && req.quality);
+        try {
+          const res = await splayer.api.call("netease", "song_url", { id: id, level: level });
+          if (!res || res.ok === false) return { url: "" };
+          const body = res.body;
+          const first = body && Array.isArray(body.data) ? body.data[0] : null;
+          const url = first && first.url ? String(first.url) : "";
+          if (!url) return { url: "" };
+          // 试听地址（freeTrialInfo 非空）原样返回，与内置平台行为一致
+          return { url: url, quality: req && req.quality };
+        } catch (error) {
+          warn("[toolkit] podcast: song_url failed", error);
+          return { url: "" };
+        }
+      }
+
+      async function onMusicLyric(req) {
+        const info = (req && req.musicInfo) || {};
+        const rawId = info.id;
+        if (rawId === undefined || rawId === null || String(rawId).trim() === "") return { lyric: "" };
+        const id = String(rawId);
+        try {
+          const res = await splayer.api.call("netease", "lyric", { id: id });
+          if (!res || res.ok === false) return { lyric: "" };
+          const body = res.body || {};
+          const lyric = body.lrc && body.lrc.lyric;
+          if (!lyric) return { lyric: "" };
+          return { lyric: lyric, tlyric: body.tlyric && body.tlyric.lyric };
+        } catch (error) {
+          warn("[toolkit] podcast: lyric failed", error);
+          return { lyric: "" };
+        }
+      }
+
+      /** 插件源声明：无开关设置，始终可用；候选恒带 cover，不声明 musicPic */
+      function sources() {
+        return {
+          [SOURCE_KEY]: {
+            name: SOURCE_NAME,
+            actions: ["musicSearch", "musicUrl", "musicLyric"],
+          },
+        };
+      }
+
+      return {
+        sources: sources,
+        onMusicSearch: onMusicSearch,
+        onMusicUrl: onMusicUrl,
+        onMusicLyric: onMusicLyric,
+        toCandidate: toCandidate,
+        SOURCE_KEY: SOURCE_KEY,
+        SOURCE_NAME: SOURCE_NAME,
+        SEARCH_URL: SEARCH_URL,
+        PROGRAM_URL: PROGRAM_URL,
+        LEVEL_MAP: LEVEL_MAP,
+        MAX_CONCURRENCY: MAX_CONCURRENCY,
+      };
+    }
+
+    module.exports = {
+      createPodcastSearch,
+      SOURCE_KEY,
+      SOURCE_NAME,
+      SEARCH_URL,
+      PROGRAM_URL,
+      LEVEL_MAP,
+      MAX_CONCURRENCY,
     };
 
   });
@@ -2449,7 +2741,7 @@
     /**
      * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
      * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
-     * 屏蔽歌曲、评论全屏）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+     * 屏蔽歌曲、评论全屏、播客搜索）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
      */
     const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = __load("./core/constants");
     const { createVolumeLimiter } = __load("./features/volume-limiter");
@@ -2460,6 +2752,7 @@
     const { createSimilarSongs } = __load("./features/similar-songs");
     const { createBlacklist } = __load("./features/blacklist");
     const { createSimilarRoam } = __load("./features/similar-roam");
+    const { createPodcastSearch } = __load("./features/podcast-search");
     
     /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
     function buildSettings() {
@@ -2534,6 +2827,7 @@
       const comments = createCommentTools(context);
       const lyric = createLyricFallback(context);
       const cover = createCoverFallback(context);
+      const podcast = createPodcastSearch(context);
       const similar = createSimilarSongs(context);
       const fullscreen = createCommentFullscreen(context, {
         transport: ctx.commentFullscreenTransport,
@@ -2552,7 +2846,7 @@
     
       /** 汇总元数据扩展源 */
       function buildSources() {
-        return Object.assign({}, lyric.sources(), cover.sources());
+        return Object.assign({}, lyric.sources(), cover.sources(), podcast.sources());
       }
     
       /** 统一注册 / 重新注册：二次 register 会把最新 menus 推给宿主，用于刷新漫游菜单文案 */
@@ -2637,10 +2931,21 @@
         splayer.on("menuClick", onMenuClick);
         splayer.on("musicSearch", async function (req) {
           const source = req && req.source;
+          if (source === podcast.SOURCE_KEY) return podcast.onMusicSearch(req);
           if (source === cover.SOURCE_KEY) return cover.onMusicSearch(req);
           return lyric.onMusicSearch(req);
         });
-        splayer.on("musicLyric", function (req) { return lyric.onMusicLyric(req); });
+        splayer.on("musicUrl", function (req) {
+          const source = req && req.source;
+          if (source === podcast.SOURCE_KEY) return podcast.onMusicUrl(req);
+          return { url: "" };
+        });
+        splayer.on("musicLyric", function (req) {
+          const source = req && req.source;
+          if (source === podcast.SOURCE_KEY) return podcast.onMusicLyric(req);
+          if (source === lyric.SOURCE_KEY) return lyric.onMusicLyric(req);
+          return { lyric: "" };
+        });
         splayer.on("musicPic", function (req) { return cover.onMusicPic(req); });
     
         limiter.enforce();
@@ -2660,6 +2965,7 @@
         comments: comments,
         lyric: lyric,
         cover: cover,
+        podcast: podcast,
         similar: similar,
         blacklist: blacklist,
         roam: roam,

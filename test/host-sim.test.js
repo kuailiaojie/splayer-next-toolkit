@@ -43,7 +43,7 @@ const noNetwork = async (url) => { throw new Error("unexpected network request: 
 test("host-sim：按真实 loader 规则解析 dist 清单，就绪后注册并能消费初始快照", async () => {
   const host = loadPlugin({ request: noNetwork });
   assert.equal(host.manifest.id, "kxin.splayer-next-toolkit");
-  assert.equal(host.manifest.version, "1.4.0");
+  assert.equal(host.manifest.version, "1.5.0");
   assert.equal(host.manifest.apiLevel, 5);
   assert.deepEqual(host.manifest.grants.slice().sort(), ["api", "control", "network", "ui"]);
   assert.equal(host.manifest.grants.includes("library"), false);
@@ -64,7 +64,9 @@ test("host-sim：按真实 loader 规则解析 dist 清单，就绪后注册并�
   assert.equal(reg.settings.some((s) => s.key === "historyEnabled"), false);
   assert.equal(reg.settings.some((s) => s.key === "fadeInEnabled"), false);
   assert.deepEqual(reg.menus.map((m) => m.id), [MENU.commentCopyHot, MENU.similarSongs, MENU.blockTrack, MENU.similarRoam]);
-  assert.ok(host._test.sources["toolkit-lyric"] && host._test.sources["toolkit-cover"]);
+  assert.deepEqual(Object.keys(host._test.sources).sort(), ["toolkit-cover", "toolkit-lyric", "toolkit-podcast"]);
+  assert.ok(host._test.sources["toolkit-lyric"] && host._test.sources["toolkit-cover"] && host._test.sources["toolkit-podcast"]);
+  assert.deepEqual(Array.from(host._test.sources["toolkit-podcast"].actions), ["musicSearch", "musicUrl", "musicLyric"]);
   assert.ok(host._test.logs.some((l) => l.level === "info" && String(l.args[0]).includes("ready")));
 });
 

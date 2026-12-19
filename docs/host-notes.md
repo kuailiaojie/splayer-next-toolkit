@@ -1,11 +1,11 @@
-# SPlayer Next 宿主能力与插件注入路径笔记（v1.4.0）
+# SPlayer Next 宿主能力与插件注入路径笔记（v1.5.0）
 
-本文记录 v1.4.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果和后续维护检查点，避免以后重复踩坑或误判。
+本文记录 v1.5.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果、播客搜索插件源事实和后续维护检查点，避免以后重复踩坑或误判。
 
 ## 1. 分析基线
 
 - 宿主仓库：`SPlayer-Dev/SPlayer-Next`，tag `v1.2.1`（commit `3983c94`，`package.json` 版本 `1.2.1`）。
-- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v1.4.0。
+- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v1.5.0。
 - 宿主插件文档（仓库内）：`docs/plugins/api.md`、`docs/plugins/source.md`、`docs/plugins/control.md`、`docs/plugins/development.md`、`docs/plugins-usage.md`。
 
 ## 2. 插件运行环境
@@ -27,9 +27,9 @@
 
 - 权限清单：`shared/types/plugin.ts:37`：`PLUGIN_GRANTS = ["network", "control", "ui", "library", "api"]`。
 - 宿主解析脚本头部 `@grant` 时**总是先加入 `network`**（`electron/main/plugins/loader.ts:159-166` 的 `deriveGrants`），再去重合并声明的权限。也就是说即使不写 `@grant network`，插件也默认有联网权限。
-- 插件 v1.4.0 头部声明：`@grant network control ui api`（v1.4.0 未新增权限），对应实际公开 API 调用：
-  - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；相似歌曲与漫游走 `splayer.request`（网易云推荐接口）与 `music.searchOnline`；也是宿主默认授予项。
-  - `api`：`splayer.api.call(...)` 读取评论。
+- 插件 v1.5.0 头部声明：`@grant network control ui api`（v1.5.0 未新增权限），对应实际公开 API 调用：
+  - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；相似歌曲与漫游走 `splayer.request`（网易云推荐接口）与 `music.searchOnline`；播客搜索走 `splayer.request`（网易云电台搜索 / 节目列表公开接口）；也是宿主默认授予项。
+  - `api`：`splayer.api.call(...)` 读取评论，以及播客播放地址（`netease` / `song_url`）与歌词（`netease` / `lyric`）。
   - `ui`：歌曲菜单 `menus`、菜单返回 `toast` 与 `splayer.notify` 提示（v1.4.0 的屏蔽自动跳过提示也走 `notify`）。
   - `control`：`player.getStatus()`、`player.setVolume()`、`player.addToQueue()`、`player.getQueue()`、`player.getNowPlaying()`、`player.next()`、播放事件与 `controls: true`。
   - 不使用 `library`（不访问本地曲库）。
@@ -186,6 +186,34 @@
 - `registry.ts:705-712` 的 `onRegistered` 会整体替换 `rt.menus` 并 `setStatus`；渲染端 `src/stores/plugins.ts:12-26` 的 `menuContributions` 从 `status.menus` 计算。因此相似漫游开关点击 / 启动读取到已开启时再次调用 `register`（带完整 sources/events/controls/settings/menus）即可刷新菜单 label。
 - 风险：该即时刷新依赖宿主「替换 menus」的合并语义；若 Next 升级改为合并菜单而不替换，label 可能不即时更新，但开关持久化、下次启动读取与点击后的 toast 仍正常。
 
+### 4.6 播客搜索（v1.5.0）：搜索页插件源与网易云 `api.call`
+
+**搜索页插件源渲染事实**
+
+- Next 1.2.1 无电台/播客路由、页面与 `dj_*` 宿主模块，但搜索页不是只有内置 4 个 tab：`src/pages/Search.vue:39` 会把声明了 `musicSearch` 的插件源追加到 platformTabs，出现「插件」tab（来源带 `musicSearch` 即出现）。
+- 宿主 `electron/main/plugins/search.ts` 的 `searchPluginTracks` 把插件候选转成 Track（`source: "plugin"`），在歌曲 tab 渲染为可播放曲目；点击播放走 `resolveByPlugin` → 插件 `musicUrl`。插件搜索目前只支持 songs tab，因此播客节目以「歌曲」形态展示（歌手列=主播名、专辑列=电台名）。
+- 独立来源的歌词/封面只调用所属插件（`electron/main/plugins/metadata.ts` 独立源分支，`docs/plugins/source.md` 的 Independent sources）；候选已包含 `cover` 时宿主直接使用，不调 `musicPic`。播客源因此只声明 `musicSearch` / `musicUrl` / `musicLyric`，不声明 `musicPic`。
+- 播放参数：`musicUrl` 收到 `{ source, quality, musicInfo }`，`musicInfo` 是原始搜索候选并附加 `songmid = id`；`quality` 为 `hi-res / lossless / hq / sq / lq`。`musicLyric` 收到 `{ source, musicInfo }`。
+- `musicSearch` 候选上限与宿主 limit：独立源搜索 `limit` 支持到 50；候选序列化后有 8 KiB 上限，插件候选只保留轻量字段。
+
+**网易云公开电台接口（免加密、免 Cookie、实测 200）**
+
+- 电台搜索：`GET https://music.163.com/api/search/get/web?s=<kw>&type=1009&limit=<n>&offset=<o>` → `{ code: 200, result: { djRadios: [...], djRadiosCount } }`。`djRadio` 关键字段：`id`、`name`、`picUrl`（http 开头）、`category`、`dj.nickname`、`lastProgramId`、`lastProgramName`。
+- 电台节目：`GET https://music.163.com/api/dj/program/byradio?radioId=<rid>&limit=<n>&offset=<o>` → `{ code: 200, programs: [...] }`。`program` 关键字段：`id`、`name`、`duration`（ms）、`blurCoverUrl` / `coverUrl`（http 开头）、`dj.nickname`、`radio.name`、`mainSong`（完整网易云歌曲对象，`id` 为真实 songId）、`feeScope`、`existLyric`。
+- 插件策略：每页 1 次电台搜索（`limit=min(宿主 limit,20)`，`offset=(page-1)*limit`）+ 每个电台 1 次 byradio（`limit=2&offset=0`，并发 ≤ 5），取每电台最新 2 期；候选 `cover` 取 `blurCoverUrl || coverUrl || 电台 picUrl` 并统一把 `http:` 替换为 `https:`；跳过 `mainSong.id` 为空/0 的节目；同页按 `mainSong.id` 去重；`total` 用 `djRadiosCount` 近似、`hasMore = offset + queryLimit < total`。
+- 失败处理：电台搜索 2xx 且 `code===200` 才有效，失败/超时返回 `{list: []}` 并 `log.warn` 一次；单个 byradio 失败跳过该电台，多个失败聚合 `log.warn` 一次；不把异常抛给宿主。
+
+**宿主 `api.call` 的 netease `song_url` / `lyric` 用法**
+
+- `splayer.api.call("netease", "song_url", { id, level })`（`api` 权限，API 4 起；对应宿主 `electron/main/apis/netease/modules/song_url.ts`）：
+  - `id` 为歌曲 id（播客节目即 `program.mainSong.id`）；`level` 取值 `standard / higher / exhigh / lossless / hires`。
+  - 插件 quality 映射（与宿主 `src/apis/song/netease.ts` 的 `NETEASE_LEVEL` 一致）：`hi-res→hires`、`lossless→lossless`、`hq→exhigh`、`sq→higher`、`lq→standard`，未知 quality 默认 `exhigh`。
+  - 响应包装 `{ ok, status, body }`，取 `body.data[0].url`；`freeTrialInfo` 非空表示试听（30 秒），地址原样返回，与内置平台一致；`AUTH_RESPONSE_FIELDS` 不剔除 `url`。`ok === false`、空 url 或异常时插件返回 `{ url: "" }`（异常额外 `log.warn` 一次，不抛给宿主）。
+- `splayer.api.call("netease", "lyric", { id })`（`api` 权限；对应宿主 `electron/main/apis/netease/modules/lyric.ts`，模块参数 `id / tv / lv / rv / kv`，宿主默认 `tv/lv/rv/kv=-1`）：
+  - 响应 `{ ok, status, body }`，取 `body.lrc.lyric`（有值）与 `body.tlyric.lyric`（翻译，可缺省）。
+  - 无 `lrc.lyric` 返回 `{ lyric: "" }`（电台节目多为口播，无歌词属正常）；异常 `log.warn` 一次并返回 `{ lyric: "" }`，不抛。
+- 注意：插件沙箱不能直连网易云加密接口，但 `api.call` 由宿主主进程代理，复用宿主当前登录态与加密参数；不会读写 Cookie。
+
 ## 5. 维护检查点（Next 升级时逐项检查）
 
 1. `MusicCommentsDialog.vue` 是否仍用 `SDialog`，`width="min(860px, 92vw)"`、`height="min(720px, 84vh)"` 是否变化；若变化，同步 `COMMENT_WIDTH_TOKEN` / `COMMENT_HEIGHT_TOKEN`。
@@ -201,3 +229,6 @@
 10. 检查 `player.getQueue`（API 5、`control`、5 秒超时、limit ≤ 100）与 `player.getNowPlaying` 的返回字段/超时行为是否变化；相似漫游剩余 <5 首阈值与屏蔽当前曲判断依赖它们。
 11. 检查 `storage`（API 1、无权限、按插件 ID 隔离）是否仍持久化且卸载删除，以及二次 `register` 是否仍整体替换 `menus`（`registry.ts:705-712`、`src/stores/plugins.ts:12-26`）；若注册合并语义变化，评估漫游菜单 label 的刷新方式。
 12. 检查 `trackChange` 是否仍先由 index 单一订阅点转发（先屏蔽后漫游），以及屏蔽自动跳过「会话同曲只跳一次 / 连续 3 次停手」与漫游单飞逻辑在宿主事件补发下是否符合预期。
+13. 检查搜索页是否仍为声明 `musicSearch` 的插件源追加「插件」tab（`src/pages/Search.vue:39`），songs tab 是否仍通过 `searchPluginTracks` 把插件候选渲染为可播放 Track（`source: "plugin"`），以及独立源 `musicUrl` 是否仍只调用所属插件；若宿主新增独立电台/播客 UI，可迁移。
+14. 检查网易云电台搜索 `music.163.com/api/search/get/web`（`type=1009`、`result.djRadios` / `djRadiosCount`）与节目 `api/dj/program/byradio`（`programs[].mainSong.id` / `blurCoverUrl` / `coverUrl` / `duration`）字段是否变化，以及 `picUrl` 是否仍为 http；并确认宿主是否仍允许 `splayer.request` 直连这些公开接口。
+15. 检查宿主 `electron/main/apis/netease/modules/song_url.ts` 与 `lyric.ts` 是否仍注册且可通过 `api.call("netease", ...)` 调用，`song_url` 的 `level` 取值与响应 `body.data[0].url` / `freeTrialInfo` 语义是否变化，`AUTH_RESPONSE_FIELDS` 是否仍保留 `url`；若宿主改为异步任务/换接口，需同步 `src/features/podcast-search.js`。

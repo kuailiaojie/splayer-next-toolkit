@@ -1,4 +1,4 @@
-# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v1.4.0 修订版）
+# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v1.5.0 修订版）
 
 > 本文取代 v1.1.0 的旧版差距分析。v1.1.0 把「定时关闭、播放历史、音量渐入、复制歌词、复制歌名/ID/链接」等当成 Next 缺失，实际 Next 1.2.1 已经内置，属于误判；v1.2.0 起这些功能全部从插件移除，只保留 Next 确实没有的能力。
 
@@ -17,13 +17,15 @@
 |---|------|----------|-----------------|-------------------|------|
 | 1 | 评论独立全页 | `/comment` 路由 + `views/Comment.vue`，独立页面 | 只有评论弹窗 `MusicCommentsDialog.vue`（固定 `min(860px, 92vw)` × `min(720px, 84vh)`） | 公开 API 无页面/样式入口；唯一可行的是受限样式注入，把宿主评论弹窗放大到近全屏（非公开能力，有风险） | **可做（仅评论全屏，v1.2.0 已实现、v1.2.1 视觉打磨，默认开启）** |
 | 2 | MV / 视频 | `/video`、搜索视频、歌手视频、我的视频页 + `/mv/*`、`/video/*` 接口 | 无视频路由/页面/播放器；三平台 API 模块均无 MV/视频模块 | 无法内嵌播放视频；`openUrl` 只能打开外部网页近似 | **做不了**（最多浏览器打开） |
-| 3 | 电台 / 播客 | 热门播客、分类、电台详情、搜索电台、收藏电台 + `/dj/*` 全套接口 | 无电台/播客路由、页面、接口模块；搜索页只有歌曲/专辑/歌手/歌单 4 个 tab | 无列表/详情 UI，宿主也无 `/dj/*` 接口模块；最多打开网页 | **做不了**（最多浏览器打开） |
+| 3 | 电台 / 播客 | 热门播客、分类、电台详情、搜索电台、收藏电台 + `/dj/*` 全套接口 | 无电台/播客路由、页面、接口模块；搜索页有「插件」tab，可显示声明 `musicSearch` 的插件源，歌曲 tab 把插件候选渲染为可播放曲目 | 无旧版式的浏览/详情页；但搜索页插件源 + 网易云公开电台/节目接口可搜电台节目并按歌曲形态播放（无独立电台/收藏/分类页） | **可做（v1.5.0 插件搜索源）** |
 | 4 | 排行榜 | `/discover/toplists` 官方榜/特色榜/歌手榜 + `/toplist`、`/toplist/detail` | 网易云无榜单接口模块，无页面；QQ 音乐仅内部 `leaderboard` 模块，`src/` 无任何调用 | 宿主无可用列表 UI；插件无法渲染榜单/选择分类 | **做不了**（最多浏览器打开） |
 | 5 | 新歌速递 | `/discover/new` 新碟上架/新歌速递（全部/华语/欧美/韩国/日本）+ `/top/song` | 首页只有推荐歌单/雷达/歌手/新碟（`album_new`）；无新歌速递页、无 `/top/song` 模块 | 无列表 UI，宿主没有该接口模块 | **做不了**（最多浏览器打开） |
 | 6 | 歌曲百科 | `/song/wiki` 页：百科简介、收听数据、乐谱、相似歌 + `/song/wiki/summary` 等 | 宿主仅有一个未使用的原始模块 `song_wiki_info`，`src/` 零引用，无页面/弹窗 | 无详情页/富文本渲染 UI；`copyText` 复制一段简介无法还原百科页，只能算残缺；浏览器打开原网页为近似 | **做不了**（最多浏览器打开） |
 | 7 | 手机验证码登录 | 登录框「验证码登录」tab：手机号、发送验证码、校验、登录 | 只有扫码登录（含自动获取/二维码）与手动 Cookie 登录；无手机验证码入口 | 公开 API 无登录表单/按钮扩展点，也不能写入宿主登录态（`setCookie` 不对插件开放）；最多浏览器打开平台网页登录 | **做不了**（最多浏览器打开） |
 
 > 补充（v1.3.0 → v1.4.0）：旧版的「相似歌曲」区块与「私人漫游」在 Next 1.2.1 没有对应入口（issue #533，仍 open），不属于上表 7 项可由页面缺失直接判定的缺口；v1.3.0 以「相似歌曲入队」近似实现（点击歌曲菜单把最多 20 首相似歌曲插到当前曲之后，不新增漫游页面），v1.4.0 进一步提供「相似漫游」菜单开关（切歌队列不足时自动补队）与「屏蔽歌曲」（Next 无普通歌曲黑名单）。
+>
+> 补充（v1.5.0 缺口 #3 结论修正）：原判「做不了」基于「搜索页只有 4 个内置 tab、无电台 UI」，漏掉了搜索页会为声明 `musicSearch` 的插件源追加「插件」tab、且 songs tab 把插件候选渲染成可播放曲目。v1.5.0 以插件搜索源 `toolkit-podcast` 实现「搜网易云电台节目并播放」，属于受限形态（无电台详情页/分类/收藏），但不再是只能打开网页。
 
 ### 逐项证据
 
@@ -53,18 +55,23 @@
   - 插件公开能力只有音源、歌词/封面/评论源、菜单与 `openUrl`（`docs/plugins/api.md:394-396`）；没有内嵌视频播放器与页面组件。
 - 结论：做不了。`openUrl` 打开平台 MV 网页只是外部浏览器近似。
 
-#### 3. 电台 / 播客 ❌
+#### 3. 电台 / 播客 ✅ 可做（v1.5.0 插件搜索源，受限形态）
 
 - 旧版：
   - 路由：`src/router/routes.ts:52-55`（搜索电台）、`177-185`（电台详情 `/radio`）、`188-191`（热门播客 `/radio-hot`）、`194-200`（播客分类 `/radio-type`）、`252-255`（我的电台）。
   - 页面：`src/views/List/radio.vue`、`Radio/hot.vue`、`Radio/type.vue`、`Search/radios.vue`、`Like/radios.vue`。
   - 接口：`src/api/radio.ts:6-39,44-46,54-72,80-89` 等，全部走 `/dj/*`（`/dj/catelist`、`/dj/recommend`、`/dj/toplist`、`/dj/detail`、`/dj/program` 等）。
-- Next：
-  - `src/router/index.ts` 无 radio/podcast 路由；`src/pages/` 无电台/播客页面。
-  - 三平台 API 模块目录无 `dj_*`/radio/podcast 文件；在 `electron/main/apis` 下搜索 `dj/radio/podcast` 无匹配。
-  - 搜索页只有 `songs / albums / artists / playlists` 四个内置 tab（`src/pages/Search.vue:30-35`），没有电台 tab。
-  - 唯一相关的 `personal_fm.ts`、`fm_trash.ts` 是「私人 FM / 漫游」单曲流，不是旧版的播客/电台 browse 体系。
-- 结论：做不了。缺列表/详情 UI 与 `/dj/*` 宿主模块，`openUrl` 开网页只是近似。
+- Next 现状与纠正后的证据：
+  - `src/router/index.ts` 无 radio/podcast 路由；`src/pages/` 无电台/播客页面；三平台 API 模块目录无 `dj_*`/radio/podcast 文件（`electron/main/apis` 下搜索 `dj/radio/podcast` 无匹配）。这部分原判仍成立。
+  - 但搜索页并不只有四个内置 tab：`src/pages/Search.vue:39` 会根据已就绪插件源追加「插件」tab（声明了 `musicSearch` 的源即出现）。宿主 `electron/main/plugins/search.ts` 的 `searchPluginTracks` 把插件候选转成 Track（`source: "plugin"`），歌曲 tab 直接渲染为可播放曲目；播放走 `resolveByPlugin` → 插件 `musicUrl`。
+  - 旧版路由里的「热门播客 / 分类 / 电台详情 / 我的电台」仍没有对应 UI，但「搜索电台并播放节目」可由插件搜索源承担：宿主虽然无 `dj_*` 模块，但插件 `splayer.request` 可直连网易云免加密公开接口（实测 200）：
+    - 电台搜索：`GET https://music.163.com/api/search/get/web?s=<kw>&type=1009&limit=<n>&offset=<o>` → `result.djRadios` / `result.djRadiosCount`。
+    - 电台节目：`GET https://music.163.com/api/dj/program/byradio?radioId=<rid>&limit=<n>&offset=<o>` → `programs[]`；每期 `mainSong` 是完整网易云歌曲对象，`id` 为真实 songId。
+  - 播放地址：插件沙箱不能直连网易云加密接口，但宿主公开 `api.call("netease", "song_url", { id, level })` 复用宿主加密与登录态（`electron/main/apis/netease/modules/song_url.ts`，响应 `{ ok, status, body }`，取 `body.data[0].url`；`freeTrialInfo` 非空表示试听，`url` 不被 `AUTH_RESPONSE_FIELDS` 剔除）。
+  - 歌词：`api.call("netease", "lyric", { id })`（`modules/lyric.ts`）→ `body.lrc.lyric` / `body.tlyric.lyric`。
+  - 封面：搜索候选直接带 `cover`，宿主直接使用而不调 `musicPic`；网易云 `picUrl` 多为 http，插件统一转 https。
+  - 唯一相关的 `personal_fm.ts`、`fm_trash.ts` 是「私人 FM / 漫游」单曲流，不属于旧版播客 browse 体系（与本次实现无关）。
+- 结论：**可做（v1.5.0 插件搜索源）**。v1.5.0 新增 `src/features/podcast-search.js`，注册独立插件源 `toolkit-podcast`（`musicSearch` / `musicUrl` / `musicLyric`，无设置开关）：搜索页「插件」tab 选择「Toolkit 播客（网易云）」即可搜电台节目并播放。降级点：没有热门/分类/收藏/详情页，没有内置歌曲与电台节目混合搜；播客以歌曲形态出现在插件 tab 的歌曲列表（歌手列=主播名、专辑列=电台名），并非独立电台卡片列表；每页最多取 20 个电台各最新 2 期，并发 ≤ 5；VIP/付费节目可能 30 秒试听或空地址，多数节目无歌词。详细风险见第四节。
 
 #### 4. 排行榜 ❌
 
@@ -169,7 +176,7 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 - **不碰的东西**：不修改 Matugen 等宿主外部配置，不读写宿主配置文件，不改写其他 SDialog/其他窗口，不发起额外网络请求；只在主窗口渲染进程内注入一个 `<style>` + 弹窗/遮罩标记属性 + 自定义 class + 一个 observer。
 - **清理验证**：本地 Node v26 用「子进程调用 `_debugProcess(parentPid)` → 主进程执行桥接 → 自动 `_debugEnd` → 9229 关闭」验证过完整链路；同时确认 `_debugEnd()` 只关闭调用者自己的 inspector，所以关闭必须由主进程桥接内的 `process._debugEnd()` 完成，插件侧调用无效，仅作兜底。
 
-## 四、v1.4.0 插件保留功能与 Next 的关系
+## 四、v1.5.0 插件保留功能与 Next 的关系
 
 | 插件功能 | 是否 Next 已有 | 说明 |
 |----------|----------------|------|
@@ -178,13 +185,14 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 相似歌曲（歌曲菜单项之一，默认显示） | 无（Next 无相似歌曲 / 私人漫游入口，issue #533） | 点击后请求网易云相似歌曲推荐并映射为宿主 Track，通过 `player.addToQueue(tracks, "next")` 插到当前曲之后，去重后最多 20 首；QQ / 酷狗曲目先用宿主 `music.searchOnline` 匹配网易云种子 |
 | 相似漫游（歌曲菜单开关之一，默认关闭） | 无（Next 无漫游 / 相似歌曲连续播放入口，issue #533 仍 open） | 菜单点击切换开关并持久化到插件本地 `storage`（`roamEnabled`），二次 `register` 刷新菜单 label；切歌时用 `player.getQueue({ limit: 1 })` 查队列，当前曲之后剩余 < 5 首才补队：请求相似歌曲、剔除屏蔽名单与队列已有曲目、最多 20 首，通过 `player.addToQueue(fresh, "end")` 追加到队列末尾；后台失败静默，只按 60 秒节流写一次 `log.warn`，不 toast |
 | 屏蔽歌曲（歌曲菜单项之一，默认显示） | 无（Next 没有普通歌曲屏蔽 / 黑名单能力，全仓只有私人 FM 的 `dislikeFmTrack`，`src/core/player/index.ts:1051`） | 菜单点击切换本地屏蔽名单（`storage` key `blocked`，`${source}:${id}`）；未屏蔽 → 加入并提示「已屏蔽这首歌」，已屏蔽 → 移除并提示「已取消屏蔽」；若当前正在播放刚屏蔽的曲目则 `player.next()` + 提示「已跳过不喜欢的歌」；`trackChange` 时自动跳过屏蔽曲（本会话同一首只跳一次，连续自动跳过 3 次后停手） |
+| 播客搜索（网易云电台，插件搜索源，无开关） | 无（Next 无电台/播客路由、页面与 `dj_*` 模块；搜索页有插件源渲染扩展点） | 注册独立源 `toolkit-podcast`（`musicSearch` / `musicUrl` / `musicLyric`）：搜网易云电台（`type=1009`）→ 并行取每电台最新 2 期（并发 ≤ 5）→ 候选映射为歌曲形态（id=`mainSong.id`、name=节目名、singer=主播/电台、album=电台、cover 转 https）→ 播放走 `api.call("netease","song_url")`（五档 quality 映射 hires/lossless/exhigh/higher/standard）、歌词走 `api.call("netease","lyric")`；每页请求数 1 次搜索 + 电台数 次 byradio，翻页不缓存 |
 | 歌词补全（设置，默认开） | 无（Next 只有内置来源，缺失时不联网补全） | 注册 `musicSearch/musicLyric` 源，仅在内置来源未命中时兜底（LRCLIB，优先同步歌词） |
 | 封面补全（设置，默认开） | 无（Next 无封面时不会自动匹配） | 注册 `musicSearch/musicPic` 源（iTunes Search，主区服 + 台湾/美国回退，600x600） |
 | 音量上限 / 限制最大音量（设置，默认关） | 无（Next 无全局音量上限与夜间上限） | 通过 `player.getStatus/setVolume` 在切歌/继续播放/设置变化时压回上限；夜间时段上限减半 |
 | 夜间降低音量上限 / 夜间时段（2 个设置） | 无 | 同属音量限制 |
 | 评论全屏设置项 | 无 | 见上 |
 
-插件 v1.4.0 共 7 个设置项（未新增）、4 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游）、2 个元数据源（歌词、封面）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离），不新增设置项。
+插件 v1.5.0 共 7 个设置项（未新增）、4 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离），不新增设置项。
 
 ### v1.4.0 风险与已知限制
 
@@ -193,3 +201,14 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 - **连续自动跳过 3 次后停手**：连续自动跳过 3 次后本会话不再自动跳过屏蔽曲（防队列全是屏蔽曲死循环），用户可手动换曲；遇到未屏蔽曲后计数重置。
 - **二次 `register` 刷新菜单 label 依赖宿主语义**：相似漫游开关通过再次调用 `splayer.register` 整体替换 `menus` 来刷新 label，依赖宿主 `onRegistered` 的替换/合并行为（`electron/main/plugins/registry.ts:705-712`）；Next 升级若改变注册合并逻辑，label 可能不即时刷新，但点击切换、本地持久化与 toast 仍可用。
 - **真机未逐项点验**：v1.4.0 三个新能力由假宿主单元测试与宿主模拟器覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。
+
+### v1.5.0 播客搜索：风险与已知限制
+
+- **免费可播、VIP/付费节目可能只能试听或空地址**：播放走宿主 `api.call("netease", "song_url")`；免费节目可正常播放；VIP/付费节目可能返回 30 秒试听地址（`freeTrialInfo` 非空，原样返回，与内置平台行为一致）或空地址，此时宿主显示解析失败。
+- **多数电台节目没有歌词**：节目以主播口播为主，`musicLyric` 通过宿主 `api.call("netease", "lyric")` 查不到歌词时返回空属正常现象，不是故障。
+- **封面 http → https 与老电台缺图**：网易云搜索/节目接口的 `picUrl` / `blurCoverUrl` 多为 `http` 开头，插件统一转为 `https`（网易云图片 https 可达）；个别老电台无图时候选不带 `cover`，因播客源不声明 `musicPic`，宿主显示默认封面。
+- **每页请求数：1 次电台搜索 + 每电台 1 次 byradio（并发 ≤ 5）**：每页最多取宿主 limit（min(宿主 limit, 20)）个电台，每个电台取最新 2 期节目；宿主翻页时插件会重新请求，插件侧无缓存（请求量级小）；`total` 用电台总数 `djRadiosCount` 近似、`hasMore` 按 `offset + queryLimit < total` 估算。
+- **播客以歌曲形态出现在插件 tab 的歌曲列表**：宿主搜索页只支持把插件搜索结果渲染为歌曲（songs tab），歌手列显示主播昵称（缺失时回退电台名）、专辑列显示电台名；不是独立电台卡片/详情页，也没有热门/分类/收藏。
+- **结果截断与去重**：同页按 `mainSong.id` 去重，跳过无 `mainSong` 或 `mainSong.id` 为空/0 的节目；最终列表截断到宿主 limit（≤50）。
+- **依赖宿主网易云 api 模块与加密**：`song_url` / `lyric` 走宿主主进程模块（沿用宿主登录态）；若宿主移除/改名模块或调整 `AUTH_RESPONSE_FIELDS` 剔除 `url`，播放会返回空地址。
+- **真机未逐项点验**：v1.5.0 播客搜索由假宿主单元测试与 dist 集成测试覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验；网易云电台/节目接口字段与可用性在生产环境未逐项截图验收。
