@@ -157,7 +157,7 @@
 - **每次固定最多返回 5 首**：`limit` 写多大都只返回 5 首，`offset` 不生效（翻页拿不到更多）。实测 5 次请求（L1 + 4 次 L2 并行）约 1 秒。
 - 每首字段：`id`（number）、`name`、`duration`（ms）、`artists: [{ id, name }]`、`album: { id, name, picUrl }`、`fee`、`mark`、`alia` / `alias`（string[]）。
   - 注意字段名是 `artists` / `album` / `duration`，**不是** cloudsearch 的 `ar` / `al` / `dt`。
-- 插件 BFS 策略：先以种子 id 请求一次 L1；不足 20 首时取 L1 前 4 首各自请求一次 L2，用 `Promise.all` 并行，合并时按 id 去重、剔除种子自身、保持 L1 在前 L2 在后，截断到 20 首。整体最多 2 轮请求，适配 `menuClick` 的 15 秒超时。
+- 插件 BFS 策略：先以种子 id 请求一次 L1；不足 20 首时取 L1 前 4 首各自请求一次 L2，用 `Promise.all` 并行，合并时按 id 去重、剔除种子自身、保持 L1 在前 L2 在后，截断到 20 首。整体最多 2 轮请求，适配 `menuClick` 的 15 秒超时；个别 L2 失败时保留 L1 与其余 L2 结果并记一次 `log.warn`（不再整体失败）。
 - 非网易云曲目（QQ / 酷狗）：宿主公开 API `splayer.music.searchOnline({ platform: "netease", query: "<歌名> <歌手1> <歌手2>", limit: 10 })` 返回完整 Track 数组（含 `id` / `title` / `artists` / `duration`）；插件用 `titleMatchScore` + `artistMatchLevel` 打分（要求歌名命中、曲目有歌手时歌手命中，时长差 ≤ 3s 加 2 分、≤ 8s 加 1 分，> 8s 淘汰）选出网易云种子 id。若直接用原曲目 `track.id` 当种子，因平台 id 空间不同会返回 0 首，所以必须回退到搜索找种子。
 - 菜单项通过 `sources: ["netease", "qqmusic", "kugou"]` 声明支持的曲目来源，宿主 `useTrackMenu.ts` 按 `menu.sources.includes(track.source)` 过滤，本地 / 流媒体曲目不会显示该菜单。
 
@@ -169,7 +169,7 @@
 ### 4.3 `player.getQueue`、`getNowPlaying` 与去重兜底（v1.4.0）
 
 - `player.getQueue(options?)`：API 5、`control` 权限；`options.offset` 默认 0，`options.limit` 取值 1–100（默认 50）；主进程调用渲染端读取队列，等待响应有 **5 秒超时**，超时或主窗口不可用会 reject Promise。返回 `{ tracks, total, currentIndex, offset }`；`tracks` 为当前页（含随机播放后的实际顺序），`currentIndex` 为当前曲在**整个队列**中的下标（无选中曲目时为 -1），`total` 为队列总长度。
-- 相似漫游用 `getQueue({ limit: 1 })` 计算 `total - currentIndex - 1 < 5`（当前曲之后剩余不足 5 首）决定是否补队；再用 `getQueue({ limit: 100 })` 取已有 id 过滤后 `addToQueue(fresh, "end")` 追加到队列末尾。两个 getQueue 任一抛错都会按 60 秒节流写一次 `log.warn` 并放弃本次补队，不弹 toast。
+- 相似漫游用 `getQueue({ limit: 1 })` 计算 `total - currentIndex - 1 < 5`（当前曲之后剩余不足 5 首）决定是否补队；再用 `getQueue({ limit: 100 })` 取已有 id 过滤后 `addToQueue(fresh, "end")` 追加到队列末尾。两个 getQueue 任一抛错都会按告警类型 60 秒节流写一次 `log.warn` 并放弃本次补队，不弹 toast。补队全程单飞：在等待屏蔽歌手就绪前就占用 inFlight，并发 trackChange 不会重复发起。
 - `player.getNowPlaying()`：API 4、`control` 权限，返回 `{ track, position, state, playing, speed, lyricOffsetMs, lyricAvailable, lyricLineCount, sendTimestamp }`。屏蔽歌曲菜单点击加入屏蔽后调用它判断当前曲是否正是该曲，若是则 `player.next()` + toast「已跳过不喜欢的歌」；失败或无当前曲时只保留「已屏蔽这首歌」toast。
 - `trackChange` 事件载荷 `{ track: Track | null }`；插件就绪时宿主会补发当前快照（`electron/main/plugins/playbackBridge.ts`）。v1.4.0 的屏蔽自动跳过与漫游补队都由 `src/index.js` 唯一的 `player.on("trackChange")` 订阅点统一转发（先 `blacklist.onTrackChange`，未跳过再 `roam.onTrackChange`），模块内部不再各自订阅。
 - 宿主渲染端队列 `insertManyToQueue` 按 track id 去重，这是相似歌曲只查前 100 首时的最终兜底；`addToQueue` 的 `{ count }` 仍是提交数（`host.ts:161-166`），不能当作实际插入数用。
@@ -216,7 +216,7 @@
 
 ### 4.7 复制队列歌单（v2.1.0）：`player.getQueue` 翻页与菜单 `copyText`
 
-- `player.getQueue(options?)` 分页翻页用法（API 5、`control`、单次 `limit` 1–100、5 秒超时）：请求 `{ limit: 100, offset }`，从 `offset = 0` 开始，每页读完 `offset += 100`；首页返回的 `total` 是队列总长度；停止条件为 `offset >= total` 或本页 `tracks` 为空（首页 `total === 0` 或首页无 `tracks` 即空队列）。队列很长时多次请求会累计接近/超过 `menuClick` 15 秒超时，`src/features/queue-export.js` 因此将上限设为 5 页（500 首），达到上限即停，toast 以实际格式化的行数（`lines.length`）为准。
+- `player.getQueue(options?)` 分页翻页用法（API 5、`control`、单次 `limit` 1–100、5 秒超时）：请求 `{ limit: 100, offset }`，从 `offset = 0` 开始，每页读完按本页实际返回条数推进 `offset += tracks.length`（宿主若返回不足一页不会跳过后续曲目）；首页返回的 `total` 是队列总长度；停止条件为 `offset >= total` 或本页 `tracks` 为空（首页 `total === 0` 或首页无 `tracks` 即空队列）。队列很长时多次请求会累计接近/超过 `menuClick` 15 秒超时，`src/features/queue-export.js` 因此将上限设为 5 页（500 首），达到上限即停，toast 以实际格式化的行数（`lines.length`）为准。
 - 格式化：按实际写入行数从 1 连续编号 `N. title - artist`；`artist` 由 `track.artists[].name` 用 `" / "` 连接（`core/track.js` 的 `artistsText`），无 `artists` 时只写 `N. title`；`title` 为空（含纯空白）跳过该行且不占编号。
 - 菜单返回 `copyText` + `toast` 由宿主渲染层代执行：`src/composables/useTrackMenu.ts` 的插件菜单分支在 `onMenuClick` 返回后读取 `copyText` 写入剪贴板并显示 `toast`；插件不直接访问剪贴板、也不需要额外权限。该菜单项不设 `sources`，`useTrackMenu.ts` 不做来源过滤，任意来源歌曲（含 local / streaming）的菜单都显示——队列本身可能混合 local / streaming / 在线曲目，与当前曲来源无关。
 - 失败处理：`getQueue` 抛错（任一分页）或格式化阶段异常统一 `log.warn` 一次并返回 `{ toast: "读取队列失败" }`，不把异常抛给宿主；空队列返回 `{ toast: "队列是空的" }` 且不带 `copyText`。
@@ -235,19 +235,19 @@
 - 插件搜索源生成的曲目 `source === "plugin"`，并带 `track.plugin = { pluginId, source, musicInfo }`（`pluginId` 为贡献插件 ID、`source` 为源 key、`musicInfo` 为原始候选 + `songmid`）。`src/features/podcast-search.js` 的 `toCandidate` 在电台有 id 时写入 `radioId: String(radio.id)`（无 id 省略）；「电台最新节目」菜单校验 `track.source === "plugin"`、`track.plugin.pluginId === PLUGIN_ID`、`track.plugin.source === "toolkit-podcast"` 且 `musicInfo.radioId` 非空，不满足返回「这首歌不支持」。
 - 宿主歌曲菜单的插件来源过滤是 `menu.sources.includes(track.source)`（`src/composables/useTrackMenu.ts:206` 附近），插件曲目 `source === "plugin"`，因此菜单声明 `sources: ["plugin"]`；副作用是其他插件的曲目也会显示该菜单，点击时由上述校验防御性提示「这首歌不支持」且不发请求。
 - 菜单点击流程：`fetchPrograms(radioId, 10)` 请求 `https://music.163.com/api/dj/program/byradio?radioId=<id>&limit=10&offset=0`（与播客搜索同一公开接口，`fetchPrograms` 第二个参数为 limit，搜索路径仍传 2）→ `programs[].mainSong` 经 `similar-songs.js` 的 `mapSongToTrack` 映射为 `source: "netease"` 的宿主 Track（与 v1.5.0 播客播放链路一致，后续播放走宿主官方网易云管线）→ 过滤无 id、剔除与 `musicInfo.id` 相同的当前节目种子 → `slice(0, 10)`。
-- 入队沿用 v1.4.0 数量修正：`player.getQueue({ limit: 100, offset: 0 })` 取队列已有 id 过滤出 `fresh`，`fresh.length > 0` 时 `player.addToQueue(fresh, "next")` 并提示「已加入 N 期节目」；全部已在队列时提示「最新节目已在队列」且不调用 `addToQueue`；`getQueue` 抛错时回退 `addToQueue(tracks, "next")` 用返回的 `count`（提交数）提示。外层 try/catch 兜底为 `log.warn` 一次 + 「获取节目失败」，不抛给宿主；`fetchPrograms` 失败/异常只 `log.warn` 一次 + 「获取节目失败」，空节目提示「没找到最新节目」。
+- 入队沿用 v1.4.0 数量修正：`player.getQueue({ limit: 100, offset: 0 })` 取队列已有 id 过滤出 `fresh`，`fresh.length > 0` 时 `player.addToQueue(fresh, "next")` 并提示「已加入 N 期节目」；全部已在队列时提示「最新节目已在队列」且不调用 `addToQueue`；`getQueue` 抛错时回退 `addToQueue(tracks, "next")` 用返回的 `count`（提交数）提示。外层 try/catch 兜底为 `log.warn` 一次 + 「获取最新节目失败」，不抛给宿主；`fetchPrograms` 失败/异常只 `log.warn` 一次 + 「获取最新节目失败」，空节目提示「没找到最新节目」。
 - 旧候选兼容：v1.5.0 起、v2.3.0 之前入队的播客候选没有 `radioId` 字段，点击该菜单提示「这首歌不支持」，重新搜索加入即可。
 
 ### 4.10 队列播完停止（v2.4.0）：`player.getStatus().repeat`、`player.setPlayMode` 与 storage 双 key
 
 - `player.getStatus()`（API 4、`control` 权限，无需参数）返回 `PlaybackStatusSnapshot`：`{ state, positionMs, durationMs, volume, isFinished, currentIndex, repeat, shuffle }`。其中 `repeat` 为当前循环模式（`"list"` 列表循环 / `"one"` 单曲循环 / `"off"` 顺序不循环；宿主文档状态表只列了 `"list" | "one"`，实际顺序播放状态对应不循环，插件统一把非 `"off"` 视为开启循环）；`currentIndex` 需 API 5+，无选中曲目时为 `-1`。
-- `player.setPlayMode(mode)`（API 4、`control` 权限）可修改循环与随机模式：至少传一个字段，省略字段保持不变，返回 `Promise<void>`。插件只传 `{ repeat: "off" }`（开启播完停止时临时关闭循环）或 `{ repeat: original }`（关闭时恢复原设置），不触动 `shuffle`；启用与关闭时失败只 `log.warn` 并继续，切歌维持时失败按 60 秒节流 `log.warn`，不弹 toast。
+- `player.setPlayMode(mode)`（API 4、`control` 权限）可修改循环与随机模式：至少传一个字段，省略字段保持不变，返回 `Promise<void>`。插件只传 `{ repeat: "off" }`（开启播完停止时临时关闭循环）或 `{ repeat: original }`（关闭时恢复原设置），不触动 `shuffle`；启用与关闭时失败只 `log.warn` 并继续，切歌维持时失败按告警类型 60 秒节流 `log.warn`，不弹 toast。菜单点击单飞（并发连点只切换一次）；切歌读取状态期间若功能被关闭（版本号变化），恢复后不会再被压回 `off`。本地 storage 写入/删除失败只记日志，当前会话状态继续生效。
 - storage 双 key（API 1，无权限，按插件 ID 隔离）：`stopAfterQueue`（boolean，默认 `false`，开关状态）与 `stopAfterQueueOriginal`（string，开启前宿主 `repeat`：`"list" | "one" | "off"`；开启时写入，关闭时读取并校验后恢复循环模式随后 `storage.remove`）；启动时异步读 `stopAfterQueue`，与默认不同则二次 `register` 刷新菜单 label（复用相似漫游的 load 模式）。
 - 读取 `getStatus` 失败时开启流程继续（`stopAfterQueueOriginal` 置空、仍尝试 `setPlayMode({ repeat: "off" })`），关闭时原记录为空或非法则不调用 `setPlayMode`，保持当前宿主循环设置。
 
 ### 4.11 屏蔽歌手：`blockedArtists` 名单与入队过滤
 
-- storage key `blockedArtists`（API 1，无权限）：string[]，元素为归一化后的歌手名（NFKC 全角转半角、去零宽字符、压缩空白、小写；非字符串与空白项忽略）。启动时异步读取并归一化去重（兼容旧数据/大小写/空白），读取失败只记一次 `log.warn` 并按空名单降级；点击菜单切换时写回去重数组。
+- storage key `blockedArtists`（API 1，无权限）：string[]，元素为归一化后的歌手名（NFKC 全角转半角、去零宽/方向/词连接等不可见格式字符、压缩空白、小写；非字符串与空白项忽略）。启动时异步读取并归一化去重（兼容旧数据/大小写/空白），读取失败只记一次 `log.warn` 并按空名单降级；点击菜单切换时写回去重数组。
 - 菜单 id `blockArtist`，静态 label「屏蔽这位歌手」，不设 `sources`（任意来源曲目都显示），排第 9 项（共 10 项菜单，其后为「清空屏蔽名单」；本模块同样提供 `clear()` 清空内存名单并写回 `blockedArtists` 空数组，供清空屏蔽名单调用）。点击逻辑：当前曲目无歌手名 → `{ toast: "这首歌没有歌手名" }`；该曲全部歌手已在名单 → 移除该曲全部歌手并 `{ toast: "已取消屏蔽" }`；否则补齐未在名单的歌手并 `{ toast: "已屏蔽该歌手" }`。屏蔽后通过 `player.getNowPlaying()` 读取当前曲，若当前曲歌手命中刚加入的歌手则 `player.next()`（读取失败只 `log.warn`，不切歌）。
 - 切歌自动跳过：`index.js` 单一 `trackChange` 订阅点在 `blacklist.onTrackChange` 之后调用 `blockArtist.onTrackChange`；命中歌手（任一歌手在名单）时 `player.next()` + `notify("已跳过该歌手的歌")`，按曲目 `${source}:${id}` 记录会话已跳集合（同一首只自动跳一次），连续自动跳过 3 次后本会话停手，未命中曲目重置计数；被跳过时不触发漫游补队，但仍维持「队列播完停止」循环模式。
 - 入队过滤：`similar-songs.js`、`similar-roam.js`、`artist-hot.js`、`podcast-search.js` 通过 index 注入的 `blockArtist` 依赖调用 `isBlocked(track)`（任一歌手名命中即过滤），过滤发生在既有截断/队列去重之前；全部被过滤时分别提示「没找到相似歌曲」「没找到热门歌曲」「没找到最新节目」。既有 `blacklist.js` 与 `blocked` 键未改动。
@@ -257,7 +257,14 @@
 
 - 菜单 id `clearBlocked`，静态 label「清空屏蔽名单」，不设 `sources`（任意来源曲目都显示），接在现有 9 项之后排第 10 项；不新增 storage key、不新增权限、不新增设置项、不做确认弹窗与二次 `register`。
 - 点击流程（`src/features/clear-blocked.js`）：先等 `blacklist.ready()` 与 `blockArtist.ready()` 完成；检查两份内存名单 `blacklist.blockedKeys()` 与 `blockArtist.blockedArtists()`，都为空 → 提示「屏蔽名单是空的」且不改 storage；否则分别调用 `blacklist.clear()` 与 `blockArtist.clear()`：清空内存 Set、清空会话跳过记录（`sessionSkipped` / `skipCount`），并按现有 storage 写回方式把 `blocked` 与 `blockedArtists` 各自写成空数组 `[]`（保留 `roamEnabled` / `stopAfterQueue` / `stopAfterQueueOriginal` 等其它键），返回「已清空屏蔽名单」；任一键写入失败则记对应模块的 `log.warn` 并提示「清空屏蔽名单失败」，不抛给宿主。
-- 既有屏蔽 / 自动跳过 / 入队过滤逻辑未改：清空后 `isBlocked` 返回 false，原屏蔽曲不再被跳过或过滤；重新屏蔽同一首 / 同一歌手仍按既有逻辑生效（因清空已重置会话跳过记录）。
+- 既有屏蔽 / 自动跳过 / 入队过滤逻辑未改：清空后 `isBlocked` 返回 false，原屏蔽曲不再被跳过或过滤；重新屏蔽同一首 / 同一歌手仍按既有逻辑生效（因清空已重置会话跳过记录）。某项 `clear()` 抛错时会继续尝试另一项并返回「清空屏蔽名单失败」，不抛给宿主。
+
+### 4.13 打磨轮并发与边界约定（v2.4.0，菜单与版本不变）
+
+- **菜单单飞**：所有 10 个菜单项的 `onMenuClick` 通过 `src/core/single-flight.js` 复用同一在途 Promise，并发点击不重复请求/入队/翻转开关；`src/index.js` 外层 try/catch 将未预期异常兜底为「操作失败」+ 一次 `log.warn`。
+- **入口幂等**：`createToolkit().start()` 只执行一次，重复调用不会重复注册 `player.on` / `onSettingChange` / `on` 监听；`musicSearch` / `musicPic` 对未知 source 直接返回空结构，不误交其他模块处理。
+- **数字/名称归一化**：`core/text.normalize` 含 NFKC；`page`/`limit` 向下取整；播客 `total` 兼容数字字符串并归一化为 number；候选/曲目 id 去空白并过滤空串与 `0`；评论点赞数支持数字字符串；`player.next()` / `player.setVolume()` 的 Promise 拒绝会被捕获并记录日志。
+- **音量上限**：`volumeMax` 非法/空值回退默认 80%、有效值夹取 10–100；`enforce` 串行队列确保并发/连续设置变化时以最新上限为准，`setVolume` 失败不写入 `lastApplied`。
 
 ## 5. 维护检查点（Next 升级时逐项检查）
 
@@ -277,7 +284,7 @@
 13. 检查搜索页是否仍为声明 `musicSearch` 的插件源追加「插件」tab（`src/pages/Search.vue:39`），songs tab 是否仍通过 `searchPluginTracks` 把插件候选渲染为可播放 Track（`source: "plugin"`），以及独立源 `musicUrl` 是否仍只调用所属插件；若宿主新增独立电台/播客 UI，可迁移。
 14. 检查网易云电台搜索 `music.163.com/api/search/get/web`（`type=1009`、`result.djRadios` / `djRadiosCount`）与节目 `api/dj/program/byradio`（`programs[].mainSong.id` / `blurCoverUrl` / `coverUrl` / `duration`）字段是否变化，以及 `picUrl` 是否仍为 http；并确认宿主是否仍允许 `splayer.request` 直连这些公开接口。
 15. 检查宿主 `electron/main/apis/netease/modules/song_url.ts` 与 `lyric.ts` 是否仍注册且可通过 `api.call("netease", ...)` 调用，`song_url` 的 `level` 取值与响应 `body.data[0].url` / `freeTrialInfo` 语义是否变化，`AUTH_RESPONSE_FIELDS` 是否仍保留 `url`；若宿主改为异步任务/换接口，需同步 `src/features/podcast-search.js`。
-16. 检查 `useTrackMenu.ts` 插件菜单分支是否仍执行 `copyText` 写入剪贴板与 `toast` 提示；`player.getQueue` 的 `limit` 上限（100）、`total` / 空页终止语义与 5 秒超时是否变化，复制队列歌单的 5 页 / 500 首上限与翻页停止条件依赖它们。
+16. 检查 `useTrackMenu.ts` 插件菜单分支是否仍执行 `copyText` 写入剪贴板与 `toast` 提示；`player.getQueue` 的 `limit` 上限（100）、`total` / 空页终止语义与 5 秒超时是否变化，复制队列歌单的 5 页 / 500 首上限、按实际条数推进 offset 与翻页停止条件依赖它们。
 17. 检查宿主 `electron/main/apis/netease/modules/artists.ts` 是否仍注册为 `artists` 模块、响应 `body.hotSongs` 字段是否仍与 simiSong 同构（变化时同步 `src/features/artist-hot.js` 与 `mapSongToTrack`），以及 `neteaseToTrack` 是否仍将 `artists[].id` 字符串化（菜单仅对 `netease` 曲目显示依赖歌手 id）。
 18. 检查宿主 `electron/main/plugins/search.ts` 的 `searchPluginTracks` 是否仍把插件候选作为 loose object 原样持久化（扩展字段 `radioId` 能经 `plugin.musicInfo` 取回）、`track.plugin` 是否仍包含 `pluginId` / `source` / `musicInfo`，以及 `useTrackMenu.ts` 是否仍按 `menu.sources.includes(track.source)` 过滤（插件曲目 `source === "plugin"`）；并确认 `api/dj/program/byradio` 的 `limit=10` 与 `programs[].mainSong` 字段保持可用。
 19. 检查宿主 `player.getStatus()` 的 `repeat` 字段（含顺序 / 不循环 `"off"`）与 `player.setPlayMode({ repeat })` 是否仍接受 `"off"`、`"list"`、`"one"`（API 4、`control`）；若宿主改为 `"off"` 以外的枚举值，同步 `src/features/stop-after-queue.js` 的 `VALID_REPEAT` 与开关/切歌维持逻辑；同时确认 storage 双 key（`stopAfterQueue` / `stopAfterQueueOriginal`）与二次 `register` 刷新菜单 label 仍可用。
