@@ -2,10 +2,14 @@
 
 > 只补 SPlayer Next 1.2.1 **确实没有**的能力：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词/封面缺失时联网补全、音量上限与夜间限制。Next 已经内置的定时关闭、音量渐入、播放记录、复制歌词、复制歌名/ID/链接等一律不再重复实现。
 >
-> - 插件 ID：`kxin.splayer-next-toolkit`　版本：`1.5.0`　要求的宿主 API 级别：`5`
+> - 插件 ID：`kxin.splayer-next-toolkit`　版本：`2.0.0`　要求的宿主 API 级别：`5`
 > - 成品：`dist/splayer-next-toolkit.user.js`（单文件，约 114 KB，零依赖）
 > - 权限：`network`（歌词 / 封面联网补全、相似歌曲、播客电台搜索）　`control`（音量读取与限制、入队、查队列与切歌）　`ui`（歌曲菜单与提示）　`api`（只读热门评论、播客播放地址与歌词）
 > - 兼容目标：SPlayer Next `1.2.1`（已按 `v1.2.1` 源码核对）
+
+## 版本号说明
+
+v2.0.0 起重新标号：v1.x 历史线结束，以当前全部能力作为 2.0 起点；此后每次迭代一个小功能，版本号按 2.x 小步递增。
 
 ---
 
@@ -69,7 +73,7 @@
 - **手动播放屏蔽曲**：自动跳过对同一首在本会话内只生效一次；用户手动重新播放已屏蔽曲时不会再次自动跳过（第二次起尊重用户手动播放）。
 - **连续跳过上限**：连续自动跳过 3 次后本会话停止自动跳过（防止队列里全是屏蔽曲导致死循环），需要用户手动换曲；遇到未屏蔽曲后计数重置。
 - **依赖宿主菜单刷新语义**：相似漫游开关通过二次调用 `register` 更新菜单 label，依赖宿主 `onRegistered` 用新 `menus` 替换旧声明；Next 升级若改变注册合并逻辑，label 可能不即时刷新，但点击切换、持久化与 toast 仍可用。
-- **真机未逐项点验**：v1.4.0 的新功能已由自动化测试覆盖（假宿主 + 宿主模拟器），但构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。
+- **真机未逐项点验**：v1.5.0 之前的新功能已由自动化测试覆盖（假宿主 + 宿主模拟器），但构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。
 
 ### 播客搜索：风险与限制
 
@@ -161,10 +165,10 @@ npm test          # node:test：默认不联网，联网用例自动 skip
 npm run test:live # 可选：真正访问 LRCLIB / iTunes 的 7 个端到端用例
 ```
 
-### 测试说明（v1.5.0 结果）
+### 测试说明（v2.0.0 结果）
 
 - 默认 `npm test`：**99 个用例，92 通过、7 个联网用例跳过**（`live.test.js` 需设置 `S2L_LIVE=1` 才会运行）。
-  - `dist.test.js`：校验 dist 清单字段、版本 1.5.0、`@grant` 四项、无敏感用法；在无 DOM 的 `node:vm` 沙箱中加载产物，验证注册 7 项设置、4 个菜单（`commentCopyHot` / `similarSongs` / `blockTrack` / `similarRoam`）、3 个源（`toolkit-lyric` / `toolkit-cover` / `toolkit-podcast`）与复制热门评论。
+  - `dist.test.js`：校验 dist 清单字段、版本 2.0.0、`@grant` 四项、无敏感用法；在无 DOM 的 `node:vm` 沙箱中加载产物，验证注册 7 项设置、4 个菜单（`commentCopyHot` / `similarSongs` / `blockTrack` / `similarRoam`）、3 个源（`toolkit-lyric` / `toolkit-cover` / `toolkit-podcast`）与复制热门评论。
   - `host-sim.test.js`：按真实宿主插件 loader 规则解析 dist 清单，验证注册/设置/菜单权限与初始快照消费、复制热门评论走 `api.call`、歌词/封面补全端到端流程、相似歌曲走 `request + addToQueue`（QQ 曲目经 `searchOnline` 选种子）、关闭开关后不发请求。
   - `podcast-search.test.js`：播客源声明（`musicSearch` / `musicUrl` / `musicLyric`）、空关键词、候选字段映射与封面 https 化、无 `mainSong.id` 跳过、同页 id 去重、宿主 limit 截断与 `total`/`hasMore`、byradio 失败聚合告警跳过、搜索失败/非 2xx/code 非 200 降级、byradio 并发 ≤ 5、`musicUrl` 五档 level 映射与试听原样返回、`musicLyric` 有/无/异常分支、index 源注册与分发及非播客源返回空。
   - `similar-songs.test.js`：Track 映射（封面尺寸、explicit 位、别名、歌手 id）、合并去重与顺序/20 首截断、种子打分（同名不同歌手 / 时长差过大不选）、网易云 L1 + 4 路 L2 并行入队、QQ 音乐搜索选种子与无种子提示、空结果 / 请求失败 / 接口异常 / 入队 0 首 / 不支持来源的 toast 与告警；以及 getQueue 去重后的准确数量提示、全部已在队列时不入队、getQueue 抛错回退提交数。

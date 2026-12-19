@@ -1,11 +1,11 @@
-# SPlayer Next 宿主能力与插件注入路径笔记（v1.5.0）
+# SPlayer Next 宿主能力与插件注入路径笔记（v2.0.0）
 
-本文记录 v1.5.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果、播客搜索插件源事实和后续维护检查点，避免以后重复踩坑或误判。
+本文记录 v2.0.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果、播客搜索插件源事实和后续维护检查点，避免以后重复踩坑或误判。
 
 ## 1. 分析基线
 
 - 宿主仓库：`SPlayer-Dev/SPlayer-Next`，tag `v1.2.1`（commit `3983c94`，`package.json` 版本 `1.2.1`）。
-- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v1.5.0。
+- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v2.0.0。
 - 宿主插件文档（仓库内）：`docs/plugins/api.md`、`docs/plugins/source.md`、`docs/plugins/control.md`、`docs/plugins/development.md`、`docs/plugins-usage.md`。
 
 ## 2. 插件运行环境
@@ -27,7 +27,7 @@
 
 - 权限清单：`shared/types/plugin.ts:37`：`PLUGIN_GRANTS = ["network", "control", "ui", "library", "api"]`。
 - 宿主解析脚本头部 `@grant` 时**总是先加入 `network`**（`electron/main/plugins/loader.ts:159-166` 的 `deriveGrants`），再去重合并声明的权限。也就是说即使不写 `@grant network`，插件也默认有联网权限。
-- 插件 v1.5.0 头部声明：`@grant network control ui api`（v1.5.0 未新增权限），对应实际公开 API 调用：
+- 插件 v2.0.0 头部声明：`@grant network control ui api`（v2.0.0 未新增权限），对应实际公开 API 调用：
   - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；相似歌曲与漫游走 `splayer.request`（网易云推荐接口）与 `music.searchOnline`；播客搜索走 `splayer.request`（网易云电台搜索 / 节目列表公开接口）；也是宿主默认授予项。
   - `api`：`splayer.api.call(...)` 读取评论，以及播客播放地址（`netease` / `song_url`）与歌词（`netease` / `lyric`）。
   - `ui`：歌曲菜单 `menus`、菜单返回 `toast` 与 `splayer.notify` 提示（v1.4.0 的屏蔽自动跳过提示也走 `notify`）。

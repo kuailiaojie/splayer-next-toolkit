@@ -45,7 +45,7 @@ function manifest() {
     " * @author kxin",
     " * @homepage https://github.com/kuailiaojie/splayer-next-toolkit",
     " * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js",
-    " * @changelog v1.5.0：播客搜索：搜索页插件源搜网易云电台节目，可播放（新增插件源 toolkit-podcast，搜索页「插件」tab 选择「Toolkit 播客（网易云）」；播放地址与歌词复用宿主网易云接口，候选自带 https 封面；不新增权限、设置项与菜单）",
+    " * @changelog v2.0.0：版本号重新标定——以当前全部能力（评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词/封面补全、音量上限与夜间限制）为 2.0 起点，此后每个版本一个小功能",
     " * @apiLevel " + API_LEVEL,
     " * @grant " + GRANT.join(" "),
     " */",

@@ -1,4 +1,4 @@
-# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v1.5.0 修订版）
+# SPlayer Next Toolkit 与 SPlayer Next 1.2.1 功能差距分析（v2.0.0 修订版）
 
 > 本文取代 v1.1.0 的旧版差距分析。v1.1.0 把「定时关闭、播放历史、音量渐入、复制歌词、复制歌名/ID/链接」等当成 Next 缺失，实际 Next 1.2.1 已经内置，属于误判；v1.2.0 起这些功能全部从插件移除，只保留 Next 确实没有的能力。
 
@@ -176,7 +176,7 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 - **不碰的东西**：不修改 Matugen 等宿主外部配置，不读写宿主配置文件，不改写其他 SDialog/其他窗口，不发起额外网络请求；只在主窗口渲染进程内注入一个 `<style>` + 弹窗/遮罩标记属性 + 自定义 class + 一个 observer。
 - **清理验证**：本地 Node v26 用「子进程调用 `_debugProcess(parentPid)` → 主进程执行桥接 → 自动 `_debugEnd` → 9229 关闭」验证过完整链路；同时确认 `_debugEnd()` 只关闭调用者自己的 inspector，所以关闭必须由主进程桥接内的 `process._debugEnd()` 完成，插件侧调用无效，仅作兜底。
 
-## 四、v1.5.0 插件保留功能与 Next 的关系
+## 四、v2.0.0 插件保留功能与 Next 的关系
 
 | 插件功能 | 是否 Next 已有 | 说明 |
 |----------|----------------|------|
@@ -192,18 +192,15 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 夜间降低音量上限 / 夜间时段（2 个设置） | 无 | 同属音量限制 |
 | 评论全屏设置项 | 无 | 见上 |
 
-插件 v1.5.0 共 7 个设置项（未新增）、4 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离），不新增设置项。
+插件 v2.0.0 共 7 个设置项（未新增）、4 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离），不新增设置项。
 
-### v1.4.0 风险与已知限制
+### v2.0.0 风险与已知限制（历史功能）
 
 - **队列 >100 首时数量修正不精确**：宿主 `player.getQueue` 单次最多返回 100 首，相似歌曲入队前只查前 100 首按 id 去重；更长的队列可能漏判已存在曲目，`已加入 N 首相似歌曲` 的 N 可能略大于实际插入数，靠宿主渲染端 `insertManyToQueue` 按 id 去重兜底（不会重复播放）。
 - **屏蔽曲手动播放只自动跳一次**：同一首屏蔽曲在当前会话内 `sessionSkipped` 只记录一次；用户手动重新播放已屏蔽曲时，第二次起不再自动跳过（尊重用户手动播放）。
 - **连续自动跳过 3 次后停手**：连续自动跳过 3 次后本会话不再自动跳过屏蔽曲（防队列全是屏蔽曲死循环），用户可手动换曲；遇到未屏蔽曲后计数重置。
 - **二次 `register` 刷新菜单 label 依赖宿主语义**：相似漫游开关通过再次调用 `splayer.register` 整体替换 `menus` 来刷新 label，依赖宿主 `onRegistered` 的替换/合并行为（`electron/main/plugins/registry.ts:705-712`）；Next 升级若改变注册合并逻辑，label 可能不即时刷新，但点击切换、本地持久化与 toast 仍可用。
-- **真机未逐项点验**：v1.4.0 三个新能力由假宿主单元测试与宿主模拟器覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。
-
-### v1.5.0 播客搜索：风险与已知限制
-
+- **真机未逐项点验**：v2.0.0 三个新能力由假宿主单元测试与宿主模拟器覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。
 - **免费可播、VIP/付费节目可能只能试听或空地址**：播放走宿主 `api.call("netease", "song_url")`；免费节目可正常播放；VIP/付费节目可能返回 30 秒试听地址（`freeTrialInfo` 非空，原样返回，与内置平台行为一致）或空地址，此时宿主显示解析失败。
 - **多数电台节目没有歌词**：节目以主播口播为主，`musicLyric` 通过宿主 `api.call("netease", "lyric")` 查不到歌词时返回空属正常现象，不是故障。
 - **封面 http → https 与老电台缺图**：网易云搜索/节目接口的 `picUrl` / `blurCoverUrl` 多为 `http` 开头，插件统一转为 `https`（网易云图片 https 可达）；个别老电台无图时候选不带 `cover`，因播客源不声明 `musicPic`，宿主显示默认封面。
@@ -211,4 +208,4 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 - **播客以歌曲形态出现在插件 tab 的歌曲列表**：宿主搜索页只支持把插件搜索结果渲染为歌曲（songs tab），歌手列显示主播昵称（缺失时回退电台名）、专辑列显示电台名；不是独立电台卡片/详情页，也没有热门/分类/收藏。
 - **结果截断与去重**：同页按 `mainSong.id` 去重，跳过无 `mainSong` 或 `mainSong.id` 为空/0 的节目；最终列表截断到宿主 limit（≤50）。
 - **依赖宿主网易云 api 模块与加密**：`song_url` / `lyric` 走宿主主进程模块（沿用宿主登录态）；若宿主移除/改名模块或调整 `AUTH_RESPONSE_FIELDS` 剔除 `url`，播放会返回空地址。
-- **真机未逐项点验**：v1.5.0 播客搜索由假宿主单元测试与 dist 集成测试覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验；网易云电台/节目接口字段与可用性在生产环境未逐项截图验收。
+- **真机未逐项点验**：v2.0.0 播客搜索由假宿主单元测试与 dist 集成测试覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验；网易云电台/节目接口字段与可用性在生产环境未逐项截图验收。

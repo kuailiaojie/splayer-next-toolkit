@@ -5,7 +5,7 @@
  * 所有功能模块共用，避免各自硬编码字符串。
  */
 const PLUGIN_ID = "kxin.splayer-next-toolkit";
-const PLUGIN_VERSION = "1.5.0";
+const PLUGIN_VERSION = "2.0.0";
 
 /** 宿主 API 级别：musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5 */
 const API_LEVEL = 5;

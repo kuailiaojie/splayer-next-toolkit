@@ -1,12 +1,12 @@
 /**
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
- * @version 1.5.0
+ * @version 2.0.0
  * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词与封面缺失时联网补全、音量上限与夜间限制
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
- * @changelog v1.5.0：播客搜索：搜索页插件源搜网易云电台节目，可播放（新增插件源 toolkit-podcast，搜索页「插件」tab 选择「Toolkit 播客（网易云）」；播放地址与歌词复用宿主网易云接口，候选自带 https 封面；不新增权限、设置项与菜单）
+ * @changelog v2.0.0：版本号重新标定——以当前全部能力（评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词/封面补全、音量上限与夜间限制）为 2.0 起点，此后每个版本一个小功能
  * @apiLevel 5
  * @grant network control ui api
  */
@@ -48,7 +48,7 @@
      * 所有功能模块共用，避免各自硬编码字符串。
      */
     const PLUGIN_ID = "kxin.splayer-next-toolkit";
-    const PLUGIN_VERSION = "1.5.0";
+    const PLUGIN_VERSION = "2.0.0";
 
     /** 宿主 API 级别：musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5 */
     const API_LEVEL = 5;
