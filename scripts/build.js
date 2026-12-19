@@ -29,6 +29,7 @@ const MODULES = [
   "features/queue-export.js",
   "features/stop-after-queue.js",
   "features/block-artist.js",
+  "features/clear-blocked.js",
   "features/podcast-search.js",
   "features/lyric-fallback.js",
   "features/cover-fallback.js",

@@ -86,13 +86,24 @@ function createBlacklist(ctx) {
       if (splayer.storage && typeof splayer.storage.set === "function") {
         await splayer.storage.set(BLOCKED_KEY, blockedKeys());
       }
+      return true;
     } catch (error) {
       try {
         splayer.log.warn("[toolkit] blacklist: save failed", error);
       } catch (_) {
         /* 忽略日志失败 */
       }
+      return false;
     }
+  }
+
+  /** 清空内存名单与会话跳过记录，并把 storage 的 blocked 键写为空数组（保留其它键） */
+  async function clear() {
+    await loadPromise;
+    blocked.clear();
+    sessionSkipped.clear();
+    skipCount = 0;
+    return persist();
   }
 
   function notify(message) {
@@ -185,6 +196,7 @@ function createBlacklist(ctx) {
     menus: menus,
     onMenuClick: onMenuClick,
     onTrackChange: onTrackChange,
+    clear: clear,
     isBlocked: isBlocked,
     blockedKeys: blockedKeys,
     trackKey: trackKey,

@@ -471,7 +471,7 @@ test("评论全屏：注入失败 / 异常静默降级，只记录一次警告�
   assert.equal(attempts, 3);
   const warnings = host._test.log.warn.filter((args) => String(args[0]).includes("comment fullscreen unavailable"));
   assert.equal(warnings.length, 1, "多次失败也只记录一次警告");
-  assert.equal(tk.buildMenus().length, 9, "菜单仍正常注册/可用");
+  assert.equal(tk.buildMenus().length, 10, "菜单仍正常注册/可用");
 });
 
 test("评论全屏：transport 返回 ok:false 时不抛出且算未成功", async () => {

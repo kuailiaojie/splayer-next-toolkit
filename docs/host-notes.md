@@ -178,7 +178,7 @@
 
 - API 1，**无需任何权限**；数据按插件 ID 隔离，重启保留，卸载插件时删除；`key` 为字符串，`value` 必须可 JSON 序列化；`get(key)` 在 key 不存在时返回 `null`。
 - 方法：`storage.get(key)`、`storage.set(key, value)`、`storage.remove(key)`、`storage.keys()`，全部返回 Promise。
-- v1.4.0 使用两个 key：`roamEnabled`（boolean，默认 false，相似漫游开关）与 `blocked`（string[]，元素为 `${source}:${id}`，屏蔽名单）；另见 4.11 的 `blockedArtists`（string[]，归一化歌手名）。启动时读取 `roamEnabled`，若与默认值不同则调用二次 `register` 刷新菜单 label；`blocked` 在模块创建时异步加载，菜单点击 / 切歌前等待加载完成。注意加载是异步的：若切歌事件早于 storage 读取完成，index 的 `trackChange` 分发会先等 `blacklist.ready()` 与 `roam.ready()` 再继续。
+- v1.4.0 使用两个 key：`roamEnabled`（boolean，默认 false，相似漫游开关）与 `blocked`（string[]，元素为 `${source}:${id}`，屏蔽名单）；另见 4.11 的 `blockedArtists`（string[]，归一化歌手名）。`blocked` 与 `blockedArtists` 可由「清空屏蔽名单」菜单（4.12）逐键写回空数组 `[]`，其它 key 不动。启动时读取 `roamEnabled`，若与默认值不同则调用二次 `register` 刷新菜单 label；`blocked` 在模块创建时异步加载，菜单点击 / 切歌前等待加载完成。注意加载是异步的：若切歌事件早于 storage 读取完成，index 的 `trackChange` 分发会先等 `blacklist.ready()` 与 `roam.ready()` 再继续。
 
 ### 4.5 二次 `register` 合并语义与菜单刷新
 
@@ -248,10 +248,16 @@
 ### 4.11 屏蔽歌手：`blockedArtists` 名单与入队过滤
 
 - storage key `blockedArtists`（API 1，无权限）：string[]，元素为归一化后的歌手名（NFKC 全角转半角、去零宽字符、压缩空白、小写；非字符串与空白项忽略）。启动时异步读取并归一化去重（兼容旧数据/大小写/空白），读取失败只记一次 `log.warn` 并按空名单降级；点击菜单切换时写回去重数组。
-- 菜单 id `blockArtist`，静态 label「屏蔽这位歌手」，不设 `sources`（任意来源曲目都显示），排在 9 个菜单项最后。点击逻辑：当前曲目无歌手名 → `{ toast: "这首歌没有歌手名" }`；该曲全部歌手已在名单 → 移除该曲全部歌手并 `{ toast: "已取消屏蔽" }`；否则补齐未在名单的歌手并 `{ toast: "已屏蔽该歌手" }`。屏蔽后通过 `player.getNowPlaying()` 读取当前曲，若当前曲歌手命中刚加入的歌手则 `player.next()`（读取失败只 `log.warn`，不切歌）。
+- 菜单 id `blockArtist`，静态 label「屏蔽这位歌手」，不设 `sources`（任意来源曲目都显示），排第 9 项（共 10 项菜单，其后为「清空屏蔽名单」；本模块同样提供 `clear()` 清空内存名单并写回 `blockedArtists` 空数组，供清空屏蔽名单调用）。点击逻辑：当前曲目无歌手名 → `{ toast: "这首歌没有歌手名" }`；该曲全部歌手已在名单 → 移除该曲全部歌手并 `{ toast: "已取消屏蔽" }`；否则补齐未在名单的歌手并 `{ toast: "已屏蔽该歌手" }`。屏蔽后通过 `player.getNowPlaying()` 读取当前曲，若当前曲歌手命中刚加入的歌手则 `player.next()`（读取失败只 `log.warn`，不切歌）。
 - 切歌自动跳过：`index.js` 单一 `trackChange` 订阅点在 `blacklist.onTrackChange` 之后调用 `blockArtist.onTrackChange`；命中歌手（任一歌手在名单）时 `player.next()` + `notify("已跳过该歌手的歌")`，按曲目 `${source}:${id}` 记录会话已跳集合（同一首只自动跳一次），连续自动跳过 3 次后本会话停手，未命中曲目重置计数；被跳过时不触发漫游补队，但仍维持「队列播完停止」循环模式。
 - 入队过滤：`similar-songs.js`、`similar-roam.js`、`artist-hot.js`、`podcast-search.js` 通过 index 注入的 `blockArtist` 依赖调用 `isBlocked(track)`（任一歌手名命中即过滤），过滤发生在既有截断/队列去重之前；全部被过滤时分别提示「没找到相似歌曲」「没找到热门歌曲」「没找到最新节目」。既有 `blacklist.js` 与 `blocked` 键未改动。
 - 风险：仅按完整归一化歌手名匹配（不做繁简/译名/标点归一化）；多歌手曲目任一命中即过滤/跳过；当前播放立即跳过依赖 `getNowPlaying` 可用；真机未逐项点验。
+
+### 4.12 清空屏蔽名单：`blocked` + `blockedArtists` 逐键清空
+
+- 菜单 id `clearBlocked`，静态 label「清空屏蔽名单」，不设 `sources`（任意来源曲目都显示），接在现有 9 项之后排第 10 项；不新增 storage key、不新增权限、不新增设置项、不做确认弹窗与二次 `register`。
+- 点击流程（`src/features/clear-blocked.js`）：先等 `blacklist.ready()` 与 `blockArtist.ready()` 完成；检查两份内存名单 `blacklist.blockedKeys()` 与 `blockArtist.blockedArtists()`，都为空 → 提示「屏蔽名单是空的」且不改 storage；否则分别调用 `blacklist.clear()` 与 `blockArtist.clear()`：清空内存 Set、清空会话跳过记录（`sessionSkipped` / `skipCount`），并按现有 storage 写回方式把 `blocked` 与 `blockedArtists` 各自写成空数组 `[]`（保留 `roamEnabled` / `stopAfterQueue` / `stopAfterQueueOriginal` 等其它键），返回「已清空屏蔽名单」；任一键写入失败则记对应模块的 `log.warn` 并提示「清空屏蔽名单失败」，不抛给宿主。
+- 既有屏蔽 / 自动跳过 / 入队过滤逻辑未改：清空后 `isBlocked` 返回 false，原屏蔽曲不再被跳过或过滤；重新屏蔽同一首 / 同一歌手仍按既有逻辑生效（因清空已重置会话跳过记录）。
 
 ## 5. 维护检查点（Next 升级时逐项检查）
 
@@ -275,4 +281,4 @@
 17. 检查宿主 `electron/main/apis/netease/modules/artists.ts` 是否仍注册为 `artists` 模块、响应 `body.hotSongs` 字段是否仍与 simiSong 同构（变化时同步 `src/features/artist-hot.js` 与 `mapSongToTrack`），以及 `neteaseToTrack` 是否仍将 `artists[].id` 字符串化（菜单仅对 `netease` 曲目显示依赖歌手 id）。
 18. 检查宿主 `electron/main/plugins/search.ts` 的 `searchPluginTracks` 是否仍把插件候选作为 loose object 原样持久化（扩展字段 `radioId` 能经 `plugin.musicInfo` 取回）、`track.plugin` 是否仍包含 `pluginId` / `source` / `musicInfo`，以及 `useTrackMenu.ts` 是否仍按 `menu.sources.includes(track.source)` 过滤（插件曲目 `source === "plugin"`）；并确认 `api/dj/program/byradio` 的 `limit=10` 与 `programs[].mainSong` 字段保持可用。
 19. 检查宿主 `player.getStatus()` 的 `repeat` 字段（含顺序 / 不循环 `"off"`）与 `player.setPlayMode({ repeat })` 是否仍接受 `"off"`、`"list"`、`"one"`（API 4、`control`）；若宿主改为 `"off"` 以外的枚举值，同步 `src/features/stop-after-queue.js` 的 `VALID_REPEAT` 与开关/切歌维持逻辑；同时确认 storage 双 key（`stopAfterQueue` / `stopAfterQueueOriginal`）与二次 `register` 刷新菜单 label 仍可用。
-20. 检查 `Track.artists[].name` 在网易云 / QQ / 酷狗 / 本地 / 插件曲目中的字段是否仍为歌手名，以及 `player.getNowPlaying().track.artists` 是否可用；同步 `src/features/block-artist.js` 的归一化与命中逻辑、`blockedArtists` storage key、菜单 id `blockArtist`，并确认 `similar-songs` / `similar-roam` / `artist-hot` / `podcast-search` 仍注入并调用 `blockArtist.isBlocked` 过滤。
+20. 检查 `Track.artists[].name` 在网易云 / QQ / 酷狗 / 本地 / 插件曲目中的字段是否仍为歌手名，以及 `player.getNowPlaying().track.artists` 是否可用；同步 `src/features/block-artist.js` 的归一化与命中逻辑、`blockedArtists` storage key、菜单 id `blockArtist`，并确认 `similar-songs` / `similar-roam` / `artist-hot` / `podcast-search` 仍注入并调用 `blockArtist.isBlocked` 过滤；同时确认 `storage.set(key, [])` 仍可用，以及「清空屏蔽名单」（菜单 id `clearBlocked`，第 10 项）仍能把 `blocked` 与 `blockedArtists` 逐键写回空数组且不影响其它 storage key。

@@ -173,6 +173,7 @@ test("相似歌曲：菜单项与支持来源", () => {
     { id: MENU.podcastLatest, label: "电台最新节目", sources: ["plugin"] },
     { id: MENU.stopAfterQueue, label: "开启播完停止" },
     { id: MENU.blockArtist, label: "屏蔽这位歌手" },
+    { id: MENU.clearBlocked, label: "清空屏蔽名单" },
   ]);
 });
 

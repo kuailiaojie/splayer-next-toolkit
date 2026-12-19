@@ -190,6 +190,7 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 相似漫游（歌曲菜单开关之一，默认关闭） | 无（Next 无漫游 / 相似歌曲连续播放入口，issue #533 仍 open） | 菜单点击切换开关并持久化到插件本地 `storage`（`roamEnabled`），二次 `register` 刷新菜单 label；切歌时用 `player.getQueue({ limit: 1 })` 查队列，当前曲之后剩余 < 5 首才补队：请求相似歌曲、剔除屏蔽名单与队列已有曲目、最多 20 首，通过 `player.addToQueue(fresh, "end")` 追加到队列末尾；后台失败静默，只按 60 秒节流写一次 `log.warn`，不 toast |
 | 屏蔽歌曲（歌曲菜单项之一，默认显示） | 无（Next 没有普通歌曲屏蔽 / 黑名单能力，全仓只有私人 FM 的 `dislikeFmTrack`，`src/core/player/index.ts:1051`） | 菜单点击切换本地屏蔽名单（`storage` key `blocked`，`${source}:${id}`）；未屏蔽 → 加入并提示「已屏蔽这首歌」，已屏蔽 → 移除并提示「已取消屏蔽」；若当前正在播放刚屏蔽的曲目则 `player.next()` + 提示「已跳过不喜欢的歌」；`trackChange` 时自动跳过屏蔽曲（本会话同一首只跳一次，连续自动跳过 3 次后停手） |
 | 屏蔽歌手（歌曲菜单项之一，默认显示，不设 `sources`） | 无（Next 没有按歌手维度的黑名单能力，只有逐曲/私人 FM dislike） | 菜单固定显示「屏蔽这位歌手」（静态 label，不做二次注册刷新）；点击把当前曲所有歌手名归一化（NFKC、去零宽、压缩空白、小写）后写入 `storage` key `blockedArtists`（数组，去重）：未全部屏蔽 → 补齐并提示「已屏蔽该歌手」，该曲全部歌手已在名单中 → 移除该曲全部歌手并提示「已取消屏蔽」；当前曲无歌手名提示「这首歌没有歌手名」；当前播放曲目命中刚屏蔽歌手时立即 `player.next()`；`trackChange` 时按任一歌手命中自动跳过（同曲每会话只跳一次，连续自动跳过 3 次后停手，非命中曲重置计数），提示「已跳过该歌手的歌」；相似歌曲、相似漫游补队、歌手热门歌曲、电台最新节目入队前过滤命中屏蔽歌手的曲目；不改变既有 `blocked` 键与屏蔽歌曲行为 |
+| 清空屏蔽名单（歌曲菜单项之一，默认显示，不设 `sources`） | 无（Next 没有屏蔽名单，也没有二次确认弹窗 / 批量管理入口） | 菜单固定显示「清空屏蔽名单」（静态 label，第 10 项，不做二次注册刷新、不做确认弹窗）；点击一次清空两份本地名单：`blocked`（屏蔽歌曲）与 `blockedArtists`（屏蔽歌手），按现有 storage 写回方式逐键写成空数组，保留 `roamEnabled` / `stopAfterQueue` / `stopAfterQueueOriginal` 等其它键；同时清空内存名单与会话跳过记录；两份名单都为空 → 提示「屏蔽名单是空的」且不写 storage；清空成功 → 提示「已清空屏蔽名单」；任一键写入失败 → 记对应模块 `log.warn` 并提示「清空屏蔽名单失败」，不抛给宿主；清空后屏蔽 / 自动跳过 / 入队过滤既有行为不变 |
 | 播客搜索（网易云电台，插件搜索源，无开关） | 无（Next 无电台/播客路由、页面与 `dj_*` 模块；搜索页有插件源渲染扩展点） | 注册独立源 `toolkit-podcast`（`musicSearch` / `musicUrl` / `musicLyric`）：搜网易云电台（`type=1009`）→ 并行取每电台最新 2 期（并发 ≤ 5）→ 候选映射为歌曲形态（id=`mainSong.id`、name=节目名、singer=主播/电台、album=电台、cover 转 https）→ 播放走 `api.call("netease","song_url")`（五档 quality 映射 hires/lossless/exhigh/higher/standard）、歌词走 `api.call("netease","lyric")`；每页请求数 1 次搜索 + 电台数 次 byradio，翻页不缓存 |
 | 歌词补全（设置，默认开） | 无（Next 只有内置来源，缺失时不联网补全） | 注册 `musicSearch/musicLyric` 源，仅在内置来源未命中时兜底（LRCLIB，优先同步歌词） |
 | 封面补全（设置，默认开） | 无（Next 无封面时不会自动匹配） | 注册 `musicSearch/musicPic` 源（iTunes Search，主区服 + 台湾/美国回退，600x600） |
@@ -197,7 +198,7 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 | 夜间降低音量上限 / 夜间时段（2 个设置） | 无 | 同属音量限制 |
 | 评论全屏设置项 | 无 | 见上 |
 
-插件 v2.4.0 共 7 个设置项（未新增）、9 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游、复制队列歌单、歌手热门歌曲、电台最新节目、队列播完停止、屏蔽歌手）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口与电台最新节目 byradio）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`、`player.getStatus`、`player.setPlayMode`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、歌手热门歌曲 `artists`、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离：`blocked` / `blockedArtists` / `roamEnabled` / `stopAfterQueue` / `stopAfterQueueOriginal`），不新增设置项。
+插件 v2.4.0 共 7 个设置项（未新增）、10 个歌曲菜单项（复制热门评论、相似歌曲、屏蔽歌曲、相似漫游、复制队列歌单、歌手热门歌曲、电台最新节目、队列播完停止、屏蔽歌手、清空屏蔽名单）、3 个源（元数据补全源 `toolkit-lyric` / `toolkit-cover` + 独立插件搜索源 `toolkit-podcast`）、声明事件 `trackChange` + `playStateChange`、`controls: true`；`@grant` 仍为 `network control ui api`（未新增权限：`network` 覆盖 `request`（含播客电台/节目接口与电台最新节目 byradio）、`music.searchOnline`；`control` 覆盖 `player.addToQueue`、`player.getQueue`、`player.getNowPlaying`、`player.next`、`player.getStatus`、`player.setPlayMode`；`ui` 覆盖菜单与 `notify`；`api` 覆盖 `api.call`（评论热门、歌手热门歌曲 `artists`、播客 `song_url` / `lyric`）；未使用 `library`）。新增的本地持久化只使用 `storage`（API 1，无权限，按插件 ID 隔离：`blocked` / `blockedArtists` / `roamEnabled` / `stopAfterQueue` / `stopAfterQueueOriginal`），不新增设置项。
 
 ### v2.4.0 风险与已知限制（屏蔽歌手）
 
@@ -206,8 +207,15 @@ Next 1.2.1 的公开插件 API 没有页面路由/样式注入能力，因此使
 - **多歌手语义**：点击屏蔽会把当前曲全部歌手加入名单；只有全部歌手都已在名单中时再次点击才是取消屏蔽（移除该曲全部歌手）；任一歌手命中即视为屏蔽命中，可能跳过/过滤合唱曲目。
 - **过滤范围与截断**：相似歌曲、相似漫游补队、歌手热门歌曲、电台最新节目入队过滤被屏蔽歌手曲目；相似歌曲 / 热门歌曲 / 最新节目沿用既有上限先截取后过滤，结果可能少于 20 首 / 10 期。队列内已有曲目或手动播放依赖 `trackChange` 自动跳过（每首每会话只跳一次，连续 3 次后停手）。
 - **当前曲立即跳过**：屏蔽时通过 `player.getNowPlaying()` 判断当前曲是否命中刚加入的歌手；失败或无当前曲时仅提示已屏蔽不切歌（失败记一次 `log.warn`）。
-- **既有行为不变**：不改动 `blacklist.js` 与 `blocked` 键；新 storage 键为 `blockedArtists`。
+- **既有行为不变**：屏蔽歌曲的既有行为与 `blocked` 键不变；新 storage 键为 `blockedArtists`。
 - **真机未逐项点验**：屏蔽歌手由假宿主单元测试与 dist 集成测试覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。
+
+### v2.4.0 风险与已知限制（清空屏蔽名单）
+
+- **无二次确认**：点击「清空屏蔽名单」立即清空全部屏蔽歌曲与屏蔽歌手记录，无法撤销，需要重新逐首 / 逐歌手添加。
+- **只清两个名单键**：仅把 `blocked` 与 `blockedArtists` 写回空数组并同步清空内存名单 / 会话跳过记录，不动其它 storage 键、宿主播放队列或账号数据。
+- **storage 写入失败降级**：某个键写回空数组失败时只记对应模块的 `log.warn`（一次）并提示「清空屏蔽名单失败」，不抛给宿主；此时内存名单已清空，但写入失败的键在重启后可能恢复旧名单。
+- **真机未逐项点验**：清空屏蔽名单由假宿主单元测试覆盖，构建环境缺 VS 工具链，未在真实 Electron 客户端逐项点验。
 
 ### v2.4.0 风险与已知限制（队列播完停止）
 

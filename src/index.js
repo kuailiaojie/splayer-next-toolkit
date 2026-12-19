@@ -3,7 +3,7 @@
 /**
  * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
  * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
- * 屏蔽歌曲、屏蔽歌手、复制队列歌单、歌手热门歌曲、队列播完停止、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+ * 屏蔽歌曲、屏蔽歌手、清空屏蔽名单、复制队列歌单、歌手热门歌曲、队列播完停止、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
  */
 const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = require("./core/constants");
 const { createVolumeLimiter } = require("./features/volume-limiter");
@@ -14,6 +14,7 @@ const { createCommentFullscreen } = require("./features/comment-fullscreen");
 const { createSimilarSongs } = require("./features/similar-songs");
 const { createBlacklist } = require("./features/blacklist");
 const { createBlockArtist } = require("./features/block-artist");
+const { createClearBlocked } = require("./features/clear-blocked");
 const { createSimilarRoam } = require("./features/similar-roam");
 const { createPodcastSearch } = require("./features/podcast-search");
 const { createQueueExport } = require("./features/queue-export");
@@ -101,12 +102,13 @@ function createToolkit(ctx) {
   });
 
   const blacklist = createBlacklist(context);
+  const clearBlocked = createClearBlocked(context, { blacklist: blacklist, blockArtist: blockArtist });
   const queueExport = createQueueExport(context);
   const artistHot = createArtistHot(context, { blockArtist: blockArtist });
   let roam = null;
   let stopAfterQueue = null;
 
-  /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目 + 队列播完停止 + 屏蔽歌手（共 9 项） */
+  /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目 + 队列播完停止 + 屏蔽歌手 + 清空屏蔽名单（共 10 项） */
   function buildMenus() {
     return comments.menus()
       .concat(similar.menus())
@@ -116,7 +118,8 @@ function createToolkit(ctx) {
       .concat(artistHot.menus())
       .concat(podcast.menus())
       .concat(stopAfterQueue.menus())
-      .concat(blockArtist.menus());
+      .concat(blockArtist.menus())
+      .concat(clearBlocked.menus());
   }
 
   /** 汇总元数据扩展源 */
@@ -159,7 +162,9 @@ function createToolkit(ctx) {
     const stopRes = await stopAfterQueue.onMenuClick(menuId, track);
     if (stopRes) return stopRes;
     const blockArtistRes = await blockArtist.onMenuClick(menuId, track);
-    return blockArtistRes || {};
+    if (blockArtistRes) return blockArtistRes;
+    const clearBlockedRes = await clearBlocked.onMenuClick(menuId, track);
+    return clearBlockedRes || {};
   }
 
   function onSettingChange(key, value) {
@@ -268,6 +273,7 @@ function createToolkit(ctx) {
     similar: similar,
     blacklist: blacklist,
     blockArtist: blockArtist,
+    clearBlocked: clearBlocked,
     roam: roam,
     queueExport: queueExport,
     artistHot: artistHot,

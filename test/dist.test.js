@@ -81,9 +81,9 @@ test("dist：在无 DOM 的 vm 沙箱中加载后完成注册，菜单与设置�
   assert.equal(reg.controls, true);
   assert.deepEqual(Array.from(reg.events), ["trackChange", "playStateChange"]);
   assert.equal(reg.settings.length, 7);
-  assert.equal(reg.menus.length, 9);
+  assert.equal(reg.menus.length, 10);
   const menuIds = reg.menus.map((m) => m.id);
-  assert.deepEqual(Array.from(menuIds).sort(), ["artistHot", "blockArtist", "blockTrack", "commentCopyHot", "copyQueue", "podcastLatest", "similarRoam", "similarSongs", "stopAfterQueue"]);
+  assert.deepEqual(Array.from(menuIds).sort(), ["artistHot", "blockArtist", "blockTrack", "clearBlocked", "commentCopyHot", "copyQueue", "podcastLatest", "similarRoam", "similarSongs", "stopAfterQueue"]);
   assert.equal(reg.menus[0].id, "commentCopyHot");
   assert.equal(reg.menus[1].id, "similarSongs");
   assert.equal(reg.menus[1].label, "相似歌曲");
@@ -112,6 +112,10 @@ test("dist：在无 DOM 的 vm 沙箱中加载后完成注册，菜单与设置�
   assert.equal(reg.menus[8].label, "屏蔽这位歌手");
   assert.equal(reg.menus[8].sources, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(reg.menus[8], "sources"), false);
+  assert.equal(reg.menus[9].id, "clearBlocked");
+  assert.equal(reg.menus[9].label, "清空屏蔽名单");
+  assert.equal(reg.menus[9].sources, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(reg.menus[9], "sources"), false);
   assert.deepEqual(Object.keys(reg.sources).sort(), ["toolkit-cover", "toolkit-lyric", "toolkit-podcast"]);
   assert.ok(reg.sources["toolkit-lyric"] && reg.sources["toolkit-cover"] && reg.sources["toolkit-podcast"]);
   assert.equal(reg.sources["toolkit-podcast"].name, "Toolkit 播客（网易云）");

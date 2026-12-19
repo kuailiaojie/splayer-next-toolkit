@@ -64,7 +64,7 @@
       volumeNightRange: "volumeNightRange",
     });
     
-    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单、歌手热门歌曲、电台最新节目、队列播完停止、屏蔽歌手 */
+    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单、歌手热门歌曲、电台最新节目、队列播完停止、屏蔽歌手、清空屏蔽名单 */
     const MENU = Object.freeze({
       commentCopyHot: "commentCopyHot",
       similarSongs: "similarSongs",
@@ -75,6 +75,7 @@
       podcastLatest: "podcastLatest",
       stopAfterQueue: "stopAfterQueue",
       blockArtist: "blockArtist",
+      clearBlocked: "clearBlocked",
     });
     
     module.exports = {
@@ -1043,13 +1044,24 @@
           if (splayer.storage && typeof splayer.storage.set === "function") {
             await splayer.storage.set(BLOCKED_KEY, blockedKeys());
           }
+          return true;
         } catch (error) {
           try {
             splayer.log.warn("[toolkit] blacklist: save failed", error);
           } catch (_) {
             /* 忽略日志失败 */
           }
+          return false;
         }
+      }
+
+      /** 清空内存名单与会话跳过记录，并把 storage 的 blocked 键写为空数组（保留其它键） */
+      async function clear() {
+        await loadPromise;
+        blocked.clear();
+        sessionSkipped.clear();
+        skipCount = 0;
+        return persist();
       }
 
       function notify(message) {
@@ -1142,6 +1154,7 @@
         menus: menus,
         onMenuClick: onMenuClick,
         onTrackChange: onTrackChange,
+        clear: clear,
         isBlocked: isBlocked,
         blockedKeys: blockedKeys,
         trackKey: trackKey,
@@ -1943,9 +1956,20 @@
           if (splayer.storage && typeof splayer.storage.set === "function") {
             await splayer.storage.set(BLOCKED_ARTISTS_KEY, blockedArtists());
           }
+          return true;
         } catch (error) {
           warn("[toolkit] block artist: save failed", error);
+          return false;
         }
+      }
+    
+      /** 清空内存名单与会话跳过记录，并把 storage 的 blockedArtists 键写为空数组（保留其它键） */
+      async function clear() {
+        await loadPromise;
+        blocked.clear();
+        sessionSkipped.clear();
+        skipCount = 0;
+        return persist();
       }
     
       function notify(message) {
@@ -2026,6 +2050,7 @@
         menus: menus,
         onMenuClick: onMenuClick,
         onTrackChange: onTrackChange,
+        clear: clear,
         isBlocked: isBlocked,
         isArtistBlocked: isArtistBlocked,
         blockedArtists: blockedArtists,
@@ -2043,6 +2068,78 @@
       trackArtistNames,
       BLOCKED_ARTISTS_KEY,
       MAX_CONSECUTIVE_SKIPS,
+    };
+
+  });
+  // ---- features/clear-blocked.js ----
+  __define("features/clear-blocked.js", function (module, exports, __load) {
+    "use strict";
+
+    /**
+     * 清空屏蔽名单：一次清空本地保存的屏蔽歌曲名单（storage key: "blocked"）与
+     * 屏蔽歌手名单（storage key: "blockedArtists"），保留其它 storage 键不动。
+     * 菜单项固定显示「清空屏蔽名单」，不设 sources（任意来源曲目都显示），
+     * 不做确认弹窗、不做二次注册刷新 label；不改动屏蔽 / 跳过 / 过滤的既有逻辑。
+     *
+     * 用到的宿主方法：storage(1, 无权限)、register.menus(2, ui)、on("menuClick")(2, ui)。
+     */
+    const { MENU } = __load("../core/constants");
+
+    const EMPTY_TOAST = "屏蔽名单是空的";
+    const CLEARED_TOAST = "已清空屏蔽名单";
+    const FAILED_TOAST = "清空屏蔽名单失败";
+
+    function createClearBlocked(ctx, deps) {
+      const blacklist = deps && deps.blacklist;
+      const blockArtist = deps && deps.blockArtist;
+
+      function menus() {
+        return [{
+          id: MENU.clearBlocked,
+          label: "清空屏蔽名单",
+        }];
+      }
+
+      function waitReady() {
+        const jobs = [];
+        if (blacklist && typeof blacklist.ready === "function") jobs.push(blacklist.ready());
+        if (blockArtist && typeof blockArtist.ready === "function") jobs.push(blockArtist.ready());
+        return Promise.all(jobs);
+      }
+
+      function hasAnyBlocked() {
+        const songs = blacklist && typeof blacklist.blockedKeys === "function" ? blacklist.blockedKeys().length : 0;
+        const artists = blockArtist && typeof blockArtist.blockedArtists === "function" ? blockArtist.blockedArtists().length : 0;
+        return songs > 0 || artists > 0;
+      }
+
+      async function onMenuClick(menuId) {
+        if (menuId !== MENU.clearBlocked) return null;
+        await waitReady();
+        if (!hasAnyBlocked()) return { toast: EMPTY_TOAST };
+
+        // 两项逐键清空：各自清内存名单并写回对应的 storage 键（空数组），其它键不动。
+        const results = [];
+        if (blacklist && typeof blacklist.clear === "function") results.push(await blacklist.clear());
+        if (blockArtist && typeof blockArtist.clear === "function") results.push(await blockArtist.clear());
+        const ok = results.length > 0 && results.every(function (value) { return value !== false; });
+        return { toast: ok ? CLEARED_TOAST : FAILED_TOAST };
+      }
+
+      return {
+        menus: menus,
+        onMenuClick: onMenuClick,
+        EMPTY_TOAST: EMPTY_TOAST,
+        CLEARED_TOAST: CLEARED_TOAST,
+        FAILED_TOAST: FAILED_TOAST,
+      };
+    }
+
+    module.exports = {
+      createClearBlocked,
+      EMPTY_TOAST,
+      CLEARED_TOAST,
+      FAILED_TOAST,
     };
 
   });
@@ -3664,7 +3761,7 @@
     /**
      * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
      * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
-     * 屏蔽歌曲、屏蔽歌手、复制队列歌单、歌手热门歌曲、队列播完停止、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+     * 屏蔽歌曲、屏蔽歌手、清空屏蔽名单、复制队列歌单、歌手热门歌曲、队列播完停止、评论全屏、播客搜索与电台最新节目入队）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
      */
     const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = __load("./core/constants");
     const { createVolumeLimiter } = __load("./features/volume-limiter");
@@ -3675,6 +3772,7 @@
     const { createSimilarSongs } = __load("./features/similar-songs");
     const { createBlacklist } = __load("./features/blacklist");
     const { createBlockArtist } = __load("./features/block-artist");
+    const { createClearBlocked } = __load("./features/clear-blocked");
     const { createSimilarRoam } = __load("./features/similar-roam");
     const { createPodcastSearch } = __load("./features/podcast-search");
     const { createQueueExport } = __load("./features/queue-export");
@@ -3762,12 +3860,13 @@
       });
     
       const blacklist = createBlacklist(context);
+      const clearBlocked = createClearBlocked(context, { blacklist: blacklist, blockArtist: blockArtist });
       const queueExport = createQueueExport(context);
       const artistHot = createArtistHot(context, { blockArtist: blockArtist });
       let roam = null;
       let stopAfterQueue = null;
     
-      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目 + 队列播完停止 + 屏蔽歌手（共 9 项） */
+      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲 + 电台最新节目 + 队列播完停止 + 屏蔽歌手 + 清空屏蔽名单（共 10 项） */
       function buildMenus() {
         return comments.menus()
           .concat(similar.menus())
@@ -3777,7 +3876,8 @@
           .concat(artistHot.menus())
           .concat(podcast.menus())
           .concat(stopAfterQueue.menus())
-          .concat(blockArtist.menus());
+          .concat(blockArtist.menus())
+          .concat(clearBlocked.menus());
       }
     
       /** 汇总元数据扩展源 */
@@ -3820,7 +3920,9 @@
         const stopRes = await stopAfterQueue.onMenuClick(menuId, track);
         if (stopRes) return stopRes;
         const blockArtistRes = await blockArtist.onMenuClick(menuId, track);
-        return blockArtistRes || {};
+        if (blockArtistRes) return blockArtistRes;
+        const clearBlockedRes = await clearBlocked.onMenuClick(menuId, track);
+        return clearBlockedRes || {};
       }
     
       function onSettingChange(key, value) {
@@ -3929,6 +4031,7 @@
         similar: similar,
         blacklist: blacklist,
         blockArtist: blockArtist,
+        clearBlocked: clearBlocked,
         roam: roam,
         queueExport: queueExport,
         artistHot: artistHot,

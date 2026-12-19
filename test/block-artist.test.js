@@ -50,7 +50,7 @@ function hotResponse(hotSongs) {
   return { ok: true, status: 200, body: { code: 200, hotSongs: hotSongs, more: false } };
 }
 
-test("屏蔽歌手：菜单项 id / 固定 label / 不设 sources，排在第 9 项；非目标菜单返回 null", async () => {
+test("屏蔽歌手：菜单项 id / 固定 label / 不设 sources，排在第 9 项（共 10 项）；非目标菜单返回 null", async () => {
   const { tk } = await boot();
   assert.equal(MENU.blockArtist, "blockArtist");
   assert.deepEqual(tk.blockArtist.menus(), [{ id: MENU.blockArtist, label: "屏蔽这位歌手" }]);
@@ -58,8 +58,9 @@ test("屏蔽歌手：菜单项 id / 固定 label / 不设 sources，排在第 9 
   assert.equal(menu.sources, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(menu, "sources"), false);
   const all = tk.buildMenus();
-  assert.equal(all.length, 9);
+  assert.equal(all.length, 10);
   assert.deepEqual(all[8], { id: MENU.blockArtist, label: "屏蔽这位歌手" });
+  assert.deepEqual(all[9], { id: MENU.clearBlocked, label: "清空屏蔽名单" });
   assert.deepEqual(all.map((m) => m.label), [
     "复制热门评论",
     "相似歌曲",
@@ -70,6 +71,7 @@ test("屏蔽歌手：菜单项 id / 固定 label / 不设 sources，排在第 9 
     "电台最新节目",
     "开启播完停止",
     "屏蔽这位歌手",
+    "清空屏蔽名单",
   ]);
   assert.equal(await tk.blockArtist.onMenuClick("otherMenu", makeTrack()), null);
 });

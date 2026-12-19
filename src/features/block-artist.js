@@ -139,9 +139,20 @@ function createBlockArtist(ctx) {
       if (splayer.storage && typeof splayer.storage.set === "function") {
         await splayer.storage.set(BLOCKED_ARTISTS_KEY, blockedArtists());
       }
+      return true;
     } catch (error) {
       warn("[toolkit] block artist: save failed", error);
+      return false;
     }
+  }
+
+  /** 清空内存名单与会话跳过记录，并把 storage 的 blockedArtists 键写为空数组（保留其它键） */
+  async function clear() {
+    await loadPromise;
+    blocked.clear();
+    sessionSkipped.clear();
+    skipCount = 0;
+    return persist();
   }
 
   function notify(message) {
@@ -222,6 +233,7 @@ function createBlockArtist(ctx) {
     menus: menus,
     onMenuClick: onMenuClick,
     onTrackChange: onTrackChange,
+    clear: clear,
     isBlocked: isBlocked,
     isArtistBlocked: isArtistBlocked,
     blockedArtists: blockedArtists,
