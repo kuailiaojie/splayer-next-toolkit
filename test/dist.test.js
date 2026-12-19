@@ -42,8 +42,8 @@ test("dist：清单字段完整且 @apiLevel/@grant 与所用方法一致", () =
   }
   // 用到 API 5 的 cover 候选字段与 total / hasMore；更高的能力未使用
   assert.match(header, /@apiLevel 5/);
-  assert.match(header, /@version 2\.1\.0/);
-  assert.match(header, /@changelog v2\.1\.0：新增「复制队列歌单」/);
+  assert.match(header, /@version 2\.2\.0/);
+  assert.match(header, /@changelog v2\.2\.0：新增「歌手热门歌曲」/);
   const grant = /@grant (.*)/.exec(header)[1].trim().split(/\s+/).sort();
   assert.deepEqual(grant, ["api", "control", "network", "ui"], "只申请实际用到的权限");
   assert.doesNotMatch(header, /library\b/);
@@ -81,9 +81,9 @@ test("dist：在无 DOM 的 vm 沙箱中加载后完成注册，菜单与设置�
   assert.equal(reg.controls, true);
   assert.deepEqual(Array.from(reg.events), ["trackChange", "playStateChange"]);
   assert.equal(reg.settings.length, 7);
-  assert.equal(reg.menus.length, 5);
+  assert.equal(reg.menus.length, 6);
   const menuIds = reg.menus.map((m) => m.id);
-  assert.deepEqual(Array.from(menuIds).sort(), ["blockTrack", "commentCopyHot", "copyQueue", "similarRoam", "similarSongs"]);
+  assert.deepEqual(Array.from(menuIds).sort(), ["artistHot", "blockTrack", "commentCopyHot", "copyQueue", "similarRoam", "similarSongs"]);
   assert.equal(reg.menus[0].id, "commentCopyHot");
   assert.equal(reg.menus[1].id, "similarSongs");
   assert.equal(reg.menus[1].label, "相似歌曲");
@@ -98,6 +98,9 @@ test("dist：在无 DOM 的 vm 沙箱中加载后完成注册，菜单与设置�
   assert.equal(reg.menus[4].label, "复制队列歌单");
   assert.equal(reg.menus[4].sources, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(reg.menus[4], "sources"), false);
+  assert.equal(reg.menus[5].id, "artistHot");
+  assert.equal(reg.menus[5].label, "歌手热门歌曲");
+  assert.deepEqual(Array.from(reg.menus[5].sources), ["netease"]);
   assert.deepEqual(Object.keys(reg.sources).sort(), ["toolkit-cover", "toolkit-lyric", "toolkit-podcast"]);
   assert.ok(reg.sources["toolkit-lyric"] && reg.sources["toolkit-cover"] && reg.sources["toolkit-podcast"]);
   assert.equal(reg.sources["toolkit-podcast"].name, "Toolkit 播客（网易云）");
@@ -110,6 +113,16 @@ test("dist：在无 DOM 的 vm 沙箱中加载后完成注册，菜单与设置�
   const res = await host._test.clickMenu("commentCopyHot", makeTrack());
   assert.equal(res.toast, "已复制 1 条热门评论");
   assert.match(res.copyText, /甲：好听（赞 2）/);
+
+  host._test.apiResponses.push({
+    ok: true,
+    status: 200,
+    body: { hotSongs: [{ id: 501, name: "热门一", duration: 1000, artists: [{ id: 1, name: "歌手" }], album: { id: 9, name: "专辑", picUrl: "https://example.com/a.jpg" } }] },
+  });
+  const hotRes = await host._test.clickMenu("artistHot", makeTrack({ id: "9999", artists: [{ id: "1", name: "歌手" }] }));
+  assert.equal(hotRes.toast, "已加入 1 首热门歌曲");
+  assert.equal(host._test.calls.api[host._test.calls.api.length - 1].name, "artists");
+  assert.equal(host._test.calls.addToQueue[0].tracks[0].id, "501");
   assert.ok(host._test.log.info.some((args) => String(args[0]).includes("ready")));
   // 评论全屏在非 Electron 环境静默跳过，不应抛错或刷日志
   await new Promise((r) => setTimeout(r, 0));

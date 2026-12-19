@@ -1,12 +1,12 @@
 /**
  * @name SPlayer Next Toolkit
  * @id kxin.splayer-next-toolkit
- * @version 2.1.0
+ * @version 2.2.0
  * @description 只补 SPlayer Next 没有的：评论全屏、复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、播客搜索、歌词与封面缺失时联网补全、音量上限与夜间限制
  * @author kxin
  * @homepage https://github.com/kuailiaojie/splayer-next-toolkit
  * @updateUrl https://raw.githubusercontent.com/kuailiaojie/splayer-next-toolkit/master/dist/splayer-next-toolkit.user.js
- * @changelog v2.1.0：新增「复制队列歌单」——歌曲菜单一键把当前播放队列复制为文本（自动翻页，最多 500 首），分享/整理歌单用；不新增权限与设置项
+ * @changelog v2.2.0：新增「歌手热门歌曲」——歌曲菜单一键把当前网易云歌手的 20 首热门歌加入队列（自动去重，不新增权限与设置项）
  * @apiLevel 5
  * @grant network control ui api
  */
@@ -48,7 +48,7 @@
      * 所有功能模块共用，避免各自硬编码字符串。
      */
     const PLUGIN_ID = "kxin.splayer-next-toolkit";
-    const PLUGIN_VERSION = "2.1.0";
+    const PLUGIN_VERSION = "2.2.0";
     
     /** 宿主 API 级别：musicSearch 候选的 cover 字段与 total / hasMore 需 5，故为 5 */
     const API_LEVEL = 5;
@@ -64,13 +64,14 @@
       volumeNightRange: "volumeNightRange",
     });
     
-    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单 */
+    /** 菜单 ID：复制热门评论、相似歌曲、相似漫游、屏蔽歌曲、复制队列歌单、歌手热门歌曲 */
     const MENU = Object.freeze({
       commentCopyHot: "commentCopyHot",
       similarSongs: "similarSongs",
       similarRoam: "similarRoam",
       blockTrack: "blockTrack",
       copyQueue: "copyQueue",
+      artistHot: "artistHot",
     });
     
     module.exports = {
@@ -769,6 +770,137 @@
       buildSimiBody,
       withCoverSize,
       SIMI_URL,
+      SUPPORTED_SOURCES,
+      MAX_TRACKS,
+    };
+
+  });
+  // ---- features/artist-hot.js ----
+  __define("features/artist-hot.js", function (module, exports, __load) {
+    "use strict";
+
+    /**
+     * 歌手热门歌曲：宿主歌手详情页有「热门歌曲」列表，但歌曲右键菜单没有按歌手维度
+     * 一键把当前歌手的热门歌曲加入队列的入口（QQ / 酷狗曲目没有歌手 id，菜单不显示）。
+     * 菜单点击 → 取当前网易云曲目的第一位有 id 的歌手 → 通过宿主
+     * api.call("netease", "artists", { id }) 取 hotSongs（字段与 simiSong 同构）→
+     * 复用 similar-songs 的 mapSongToTrack 映射为宿主 Track → 剔除当前曲 →
+     * 先查队列（最多前 100 首）去重 → player.addToQueue(fresh, "next") 插到当前曲之后。
+     *
+     * 用到的宿主方法：register.menus(2, ui)、on("menuClick")(2, ui)、
+     * api.call(4, api)、player.getQueue(5, control)、player.addToQueue(4, control)。
+     */
+    const { MENU } = __load("../core/constants");
+    const { mapSongToTrack } = __load("./similar-songs");
+
+    const SUPPORTED_SOURCES = ["netease"];
+    const MAX_TRACKS = 20;
+
+    /** 取曲目第一位带 id 的歌手，返回字符串 id；找不到返回空串 */
+    function pickArtistId(track) {
+      const artists = track && Array.isArray(track.artists) ? track.artists : [];
+      for (let i = 0; i < artists.length; i++) {
+        const artist = artists[i];
+        if (artist && artist.id != null && String(artist.id) !== "") return String(artist.id);
+      }
+      return "";
+    }
+
+    function createArtistHot(ctx) {
+      const splayer = ctx.splayer;
+
+      function menus() {
+        return [{
+          id: MENU.artistHot,
+          label: "歌手热门歌曲",
+          sources: SUPPORTED_SOURCES.slice(),
+        }];
+      }
+
+      function warnOnce(message, error) {
+        try {
+          splayer.log.warn(message, error);
+        } catch (_) {
+          /* 忽略日志失败 */
+        }
+      }
+
+      async function onMenuClick(menuId, track) {
+        if (menuId !== MENU.artistHot) return null;
+        try {
+          if (!track || track.source !== "netease") {
+            return { toast: "这首歌不支持" };
+          }
+          const artistId = pickArtistId(track);
+          if (!artistId) return { toast: "没找到歌手" };
+
+          let res;
+          try {
+            res = await splayer.api.call("netease", "artists", { id: artistId });
+          } catch (error) {
+            warnOnce("[toolkit] artist hot: api failed", error);
+            return { toast: "获取热门歌曲失败" };
+          }
+          if (!res || res.ok === false) {
+            warnOnce("[toolkit] artist hot: api failed", res);
+            return { toast: "获取热门歌曲失败" };
+          }
+
+          const body = res.body || {};
+          const hotSongs = Array.isArray(body.hotSongs) ? body.hotSongs : [];
+          if (!hotSongs.length) return { toast: "没找到热门歌曲" };
+
+          const seedId = track.id == null ? "" : String(track.id);
+          const tracks = hotSongs
+            .slice(0, MAX_TRACKS)
+            .filter(function (song) { return song && song.id != null; })
+            .map(mapSongToTrack)
+            .filter(function (item) { return String(item.id) !== seedId; });
+
+          // addToQueue 的 count 是提交数而非去重后实际插入数；先查队列（最多前 100 首）自行去重
+          let existingIds = null;
+          try {
+            if (splayer.player && typeof splayer.player.getQueue === "function") {
+              const queue = await splayer.player.getQueue({ limit: 100, offset: 0 });
+              const queueTracks = queue && Array.isArray(queue.tracks) ? queue.tracks : [];
+              existingIds = queueTracks.map(function (item) {
+                return item && item.id != null ? String(item.id) : "";
+              });
+            }
+          } catch (error) {
+            existingIds = null;
+          }
+
+          if (existingIds) {
+            const fresh = tracks.filter(function (item) {
+              return existingIds.indexOf(String(item.id)) === -1;
+            });
+            if (!fresh.length) return { toast: "热门歌曲已在队列" };
+            await splayer.player.addToQueue(fresh, "next");
+            return { toast: "已加入 " + fresh.length + " 首热门歌曲" };
+          }
+
+          // 查队列失败：回退到宿主返回的提交数
+          const result = await splayer.player.addToQueue(tracks, "next");
+          const count = result && typeof result.count === "number" ? result.count : 0;
+          if (count > 0) return { toast: "已加入 " + count + " 首热门歌曲" };
+          return { toast: "热门歌曲已在队列" };
+        } catch (error) {
+          warnOnce("[toolkit] artist hot: failed", error);
+          return { toast: "获取热门歌曲失败" };
+        }
+      }
+
+      return {
+        menus: menus,
+        onMenuClick: onMenuClick,
+        pickArtistId: pickArtistId,
+      };
+    }
+
+    module.exports = {
+      createArtistHot,
+      pickArtistId,
       SUPPORTED_SOURCES,
       MAX_TRACKS,
     };
@@ -2844,7 +2976,7 @@
     /**
      * SPlayer Next Toolkit 入口：只保留 Next 1.2.1 没有的能力
      * （歌词 / 封面补全、音量上限与夜间限制、复制热门评论、相似歌曲、相似漫游、
-     * 屏蔽歌曲、复制队列歌单、评论全屏、播客搜索）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
+     * 屏蔽歌曲、复制队列歌单、歌手热门歌曲、评论全屏、播客搜索）。本文件由 scripts/build.js 与 core/、features/ 一起打包为单文件插件。
      */
     const { PLUGIN_ID, PLUGIN_VERSION, API_LEVEL, SETTING } = __load("./core/constants");
     const { createVolumeLimiter } = __load("./features/volume-limiter");
@@ -2857,6 +2989,7 @@
     const { createSimilarRoam } = __load("./features/similar-roam");
     const { createPodcastSearch } = __load("./features/podcast-search");
     const { createQueueExport } = __load("./features/queue-export");
+    const { createArtistHot } = __load("./features/artist-hot");
     
     /** 设置声明：7 项，每项说明「对用户意味着什么」，不写实现细节与产品名 */
     function buildSettings() {
@@ -2939,15 +3072,17 @@
     
       const blacklist = createBlacklist(context);
       const queueExport = createQueueExport(context);
+      const artistHot = createArtistHot(context);
       let roam = null;
     
-      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单（共 5 项） */
+      /** 汇总菜单：复制热门评论 + 相似歌曲 + 屏蔽歌曲 + 相似漫游 + 复制队列歌单 + 歌手热门歌曲（共 6 项） */
       function buildMenus() {
         return comments.menus()
           .concat(similar.menus())
           .concat(blacklist.menus())
           .concat(roam.menus())
-          .concat(queueExport.menus());
+          .concat(queueExport.menus())
+          .concat(artistHot.menus());
       }
     
       /** 汇总元数据扩展源 */
@@ -2981,7 +3116,9 @@
         const roamRes = await roam.onMenuClick(menuId, track);
         if (roamRes) return roamRes;
         const queueRes = await queueExport.onMenuClick(menuId, track);
-        return queueRes || {};
+        if (queueRes) return queueRes;
+        const artistHotRes = await artistHot.onMenuClick(menuId, track);
+        return artistHotRes || {};
       }
     
       function onSettingChange(key, value) {
@@ -3078,6 +3215,7 @@
         blacklist: blacklist,
         roam: roam,
         queueExport: queueExport,
+        artistHot: artistHot,
         fullscreen: fullscreen,
       };
     }

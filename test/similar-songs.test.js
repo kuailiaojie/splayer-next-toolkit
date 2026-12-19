@@ -169,6 +169,7 @@ test("相似歌曲：菜单项与支持来源", () => {
     { id: MENU.blockTrack, label: "屏蔽这首歌", sources: ["netease", "qqmusic", "kugou"] },
     { id: MENU.similarRoam, label: "开启相似漫游", sources: ["netease", "qqmusic", "kugou"] },
     { id: MENU.copyQueue, label: "复制队列歌单" },
+    { id: MENU.artistHot, label: "歌手热门歌曲", sources: ["netease"] },
   ]);
 });
 

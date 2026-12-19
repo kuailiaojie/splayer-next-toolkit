@@ -37,11 +37,12 @@ test("复制队列歌单：菜单项 id/label 正确且不设 sources，排在�
   assert.equal(Object.prototype.hasOwnProperty.call(menus[0], "sources"), false);
 
   const all = tk.buildMenus();
-  assert.equal(all.length, 5);
+  assert.equal(all.length, 6);
   assert.equal(all[4].id, MENU.copyQueue);
   assert.equal(all[4].label, "复制队列歌单");
   assert.equal(all[4].sources, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(all[4], "sources"), false);
+  assert.equal(all[5].id, MENU.artistHot);
   assert.equal(MENU.copyQueue, "copyQueue");
 });
 

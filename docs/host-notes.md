@@ -1,11 +1,11 @@
-# SPlayer Next 宿主能力与插件注入路径笔记（v2.1.0）
+# SPlayer Next 宿主能力与插件注入路径笔记（v2.2.0）
 
-本文记录 v2.1.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果、播客搜索插件源事实和后续维护检查点，避免以后重复踩坑或误判。
+本文记录 v2.2.0 插件所依赖的 SPlayer Next 1.2.1 宿主行为、公开 API 边界、评论全屏所用内部注入路径的验证结果、播客搜索插件源事实和后续维护检查点，避免以后重复踩坑或误判。
 
 ## 1. 分析基线
 
 - 宿主仓库：`SPlayer-Dev/SPlayer-Next`，tag `v1.2.1`（commit `3983c94`，`package.json` 版本 `1.2.1`）。
-- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v2.1.0。
+- 插件本仓库：`kuailiaojie/splayer-next-toolkit`，v2.2.0。
 - 宿主插件文档（仓库内）：`docs/plugins/api.md`、`docs/plugins/source.md`、`docs/plugins/control.md`、`docs/plugins/development.md`、`docs/plugins-usage.md`。
 
 ## 2. 插件运行环境
@@ -27,9 +27,9 @@
 
 - 权限清单：`shared/types/plugin.ts:37`：`PLUGIN_GRANTS = ["network", "control", "ui", "library", "api"]`。
 - 宿主解析脚本头部 `@grant` 时**总是先加入 `network`**（`electron/main/plugins/loader.ts:159-166` 的 `deriveGrants`），再去重合并声明的权限。也就是说即使不写 `@grant network`，插件也默认有联网权限。
-- 插件 v2.1.0 头部声明：`@grant network control ui api`（v2.1.0 未新增权限），对应实际公开 API 调用：
+- 插件 v2.2.0 头部声明：`@grant network control ui api`（v2.2.0 未新增权限），对应实际公开 API 调用：
   - `network`：`musicSearch`/`musicLyric` 走 `splayer.request`（LRCLIB / iTunes）；相似歌曲与漫游走 `splayer.request`（网易云推荐接口）与 `music.searchOnline`；播客搜索走 `splayer.request`（网易云电台搜索 / 节目列表公开接口）；也是宿主默认授予项。
-  - `api`：`splayer.api.call(...)` 读取评论，以及播客播放地址（`netease` / `song_url`）与歌词（`netease` / `lyric`）。
+  - `api`：`splayer.api.call(...)` 读取评论、歌手热门歌曲（`netease` / `artists`），以及播客播放地址（`netease` / `song_url`）与歌词（`netease` / `lyric`）。
   - `ui`：歌曲菜单 `menus`、菜单返回 `toast` 与 `splayer.notify` 提示（v1.4.0 的屏蔽自动跳过提示也走 `notify`）。
   - `control`：`player.getStatus()`、`player.setVolume()`、`player.addToQueue()`、`player.getQueue()`、`player.getNowPlaying()`、`player.next()`、播放事件与 `controls: true`。
   - 不使用 `library`（不访问本地曲库）。
@@ -221,6 +221,14 @@
 - 菜单返回 `copyText` + `toast` 由宿主渲染层代执行：`src/composables/useTrackMenu.ts` 的插件菜单分支在 `onMenuClick` 返回后读取 `copyText` 写入剪贴板并显示 `toast`；插件不直接访问剪贴板、也不需要额外权限。该菜单项不设 `sources`，`useTrackMenu.ts` 不做来源过滤，任意来源歌曲（含 local / streaming）的菜单都显示——队列本身可能混合 local / streaming / 在线曲目，与当前曲来源无关。
 - 失败处理：`getQueue` 抛错（任一分页）或格式化阶段异常统一 `log.warn` 一次并返回 `{ toast: "读取队列失败" }`，不把异常抛给宿主；空队列返回 `{ toast: "队列是空的" }` 且不带 `copyText`。
 
+### 4.8 歌手热门歌曲（v2.2.0）：`api.call("netease", "artists", { id })`
+
+- 宿主 `electron/main/apis/netease/modules/artists.ts` 已注册，模块名 `artists`，参数 `{ id }`（网易云歌手 id）：内部请求 `/api/v1/artist/{id}` → 响应 `{ code, artist, hotSongs: NeteaseSong[], more }`；插件经 `api.call("netease", "artists", { id: artistId })` 调用（`api` 权限，复用宿主加密与登录态，响应包装 `{ ok, status, body }`）。
+- `hotSongs` 字段与 simiSong 同构：`id` / `name` / `artists: [{ id, name }]` / `album: { id, name, picUrl }` / `duration`（ms）/ `alia`（别名数组）/ `mark`（bit `1 << 20` 表示 explicit）/ `fee`；`src/features/artist-hot.js` 直接复用 `src/features/similar-songs.js` 的 `mapSongToTrack` 映射为宿主 Track（对齐 `neteaseToTrack`：`artists[].id` / `album.id` 字符串化、`cover` 追加 `?param=300y300`、`coverOriginal` 为 `1024y1024`、`mark & (1 << 20)` 作为 `explicit`）。
+- 宿主 `neteaseToTrack` 已把 `artists[].id` 字符串化，故网易云曲目右键时 `track.artists[0].id` 即歌手 id（插件取第一位带 `id` 的歌手）；QQ / 酷狗曲目（`qqMusicToTrack` / `kugouToTrack`）只给歌手 name、没有 id，所以该菜单声明 `sources: ["netease"]`，仅网易云曲目显示；防御性直调非网易云曲目返回「这首歌不支持」。
+- 流程：`api.call` 返回 `res.ok === false` 或抛错 → `log.warn` 一次 + `{ toast: "获取热门歌曲失败" }`；`body.hotSongs` 非数组/空 → `{ toast: "没找到热门歌曲" }`；否则取 `hotSongs` 前 20 首映射并剔除与当前曲同 id 的种子。
+- 入队沿用 v1.4.0 数量修正：`player.getQueue({ limit: 100, offset: 0 })` 取队列已有 id，过滤出 `fresh` 后 `player.addToQueue(fresh, "next")` 并用 `fresh.length` 提示；全部已在队列时提示「热门歌曲已在队列」且不调用 `addToQueue`；`getQueue` 抛错时回退 `addToQueue(tracks, "next")` 并用返回的 `count`（提交数）提示。仅查队列前 100 首的限制同相似歌曲（宿主渲染端按曲目 id 去重兜底）；外层 try/catch 兜底为 `log.warn` 一次 + 「获取热门歌曲失败」，不抛给宿主。
+
 ## 5. 维护检查点（Next 升级时逐项检查）
 
 1. `MusicCommentsDialog.vue` 是否仍用 `SDialog`，`width="min(860px, 92vw)"`、`height="min(720px, 84vh)"` 是否变化；若变化，同步 `COMMENT_WIDTH_TOKEN` / `COMMENT_HEIGHT_TOKEN`。
@@ -240,3 +248,4 @@
 14. 检查网易云电台搜索 `music.163.com/api/search/get/web`（`type=1009`、`result.djRadios` / `djRadiosCount`）与节目 `api/dj/program/byradio`（`programs[].mainSong.id` / `blurCoverUrl` / `coverUrl` / `duration`）字段是否变化，以及 `picUrl` 是否仍为 http；并确认宿主是否仍允许 `splayer.request` 直连这些公开接口。
 15. 检查宿主 `electron/main/apis/netease/modules/song_url.ts` 与 `lyric.ts` 是否仍注册且可通过 `api.call("netease", ...)` 调用，`song_url` 的 `level` 取值与响应 `body.data[0].url` / `freeTrialInfo` 语义是否变化，`AUTH_RESPONSE_FIELDS` 是否仍保留 `url`；若宿主改为异步任务/换接口，需同步 `src/features/podcast-search.js`。
 16. 检查 `useTrackMenu.ts` 插件菜单分支是否仍执行 `copyText` 写入剪贴板与 `toast` 提示；`player.getQueue` 的 `limit` 上限（100）、`total` / 空页终止语义与 5 秒超时是否变化，复制队列歌单的 5 页 / 500 首上限与翻页停止条件依赖它们。
+17. 检查宿主 `electron/main/apis/netease/modules/artists.ts` 是否仍注册为 `artists` 模块、响应 `body.hotSongs` 字段是否仍与 simiSong 同构（变化时同步 `src/features/artist-hot.js` 与 `mapSongToTrack`），以及 `neteaseToTrack` 是否仍将 `artists[].id` 字符串化（菜单仅对 `netease` 曲目显示依赖歌手 id）。
